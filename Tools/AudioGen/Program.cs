@@ -20,6 +20,8 @@ class Program
         GenerateSealFlipperSlap(Path.Combine(outDir, "seal_flipper_slap.wav"));
         GenerateSealKnockoutSlam(Path.Combine(outDir, "seal_knockout_slam.wav"));
         GenerateSealPlushSqueak(Path.Combine(outDir, "seal_plush_squeak.wav"));
+        GenerateSealPlushBounce(Path.Combine(outDir, "seal_plush_bounce.wav"));
+        GenerateSealDriftWhoosh(Path.Combine(outDir, "seal_drift_whoosh.wav"));
 
         Console.WriteLine("All audio assets generated in: " + outDir);
     }
@@ -567,6 +569,52 @@ class Program
         AddSqueak(0.19, 0.22, 920, 1740, 1180);
 
         NormalizeAndWriteMonoWav(path, mono, 0.88);
+    }
+
+    // Cute rubbery plushie bounce-squeak ("Boing-Peep!") when thrown onto stairs or floor!
+    static void GenerateSealPlushBounce(string path)
+    {
+        double dur = 0.26;
+        int n = (int)(dur * SampleRate);
+        double[] mono = new double[n];
+        double phase = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / SampleRate;
+            double u = t / dur;
+            double f = 560.0 + 980.0 * Math.Sin(Math.PI * Math.Pow(u, 0.65));
+            phase += 2.0 * Math.PI * f / SampleRate;
+            double env = Math.Min(1.0, t / 0.008) * Math.Exp(-t * 11.0);
+            double thump = Math.Sin(2.0 * Math.PI * (140.0 * Math.Exp(-t * 25.0) + 65.0) * t) * Math.Exp(-t * 30.0) * 0.45;
+            double squeak = (0.7 * Math.Sin(phase) + 0.25 * Math.Sin(2 * phase)) * env * 0.80;
+            mono[i] = thump + squeak;
+        }
+        NormalizeAndWriteMonoWav(path, mono, 0.86);
+    }
+
+    // Futuristic hoverboard turbo drift screech/boost whoosh when Mama Seal corners hard!
+    static void GenerateSealDriftWhoosh(string path)
+    {
+        double dur = 0.48;
+        int n = (int)(dur * SampleRate);
+        double[] mono = new double[n];
+        Random rng = new Random(9044);
+        double phase = 0;
+        double lp = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / SampleRate;
+            double u = t / dur;
+            double f = 320.0 + 460.0 * Math.Sin(Math.PI * u);
+            phase += 2.0 * Math.PI * f / SampleRate;
+            double raw = rng.NextDouble() * 2.0 - 1.0;
+            lp = lp * 0.78 + raw * 0.22;
+            double env = Math.Sin(Math.PI * u);
+            double whine = (0.45 * Math.Sin(phase) + 0.25 * Math.Sin(2 * phase)) * env * 0.55;
+            double tire = (raw - lp) * env * 0.40;
+            mono[i] = whine + tire;
+        }
+        NormalizeAndWriteMonoWav(path, mono, 0.84);
     }
 
     static void NormalizeAndWriteMonoWav(string path, double[] samples, double targetPeak)

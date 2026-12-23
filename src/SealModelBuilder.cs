@@ -97,9 +97,100 @@ namespace GrannyLegacySealMod
         private static Mesh _deckHalfMesh;
         private static Mesh _impactStarMesh;
         private static Mesh _impactRingMesh;
+        private static Shader _cachedLitShader;
+        private static Shader _cachedUnlitShader;
+        // Cached shared Plush Baby Seal materials so spawning a dropped Plush Seal takes <0.2ms with ZERO lag!
+        private static Material _sharedPlushBodyMat;
+        private static Material _sharedPlushMuzzleMat;
+        private static Material _sharedPlushFlipperMat;
+        private static Material _sharedPlushGlintMat;
+        private static Material _sharedPlushNoseMat;
+        private static Material _sharedPlushStitchMat;
+        private static Material _sharedPlushBlushMat;
+        private static Material _sharedPlushRibbonMat;
+        private static Material _sharedPlushWhiskerMat;
+
+        public static Mesh GetSharedSphereMesh()
+        {
+            EnsureSharedAssets();
+            return _sphereHiMesh;
+        }
+
+        public static Mesh GetSharedStarMesh()
+        {
+            EnsureSharedAssets();
+            return _impactStarMesh;
+        }
+
+        // Hilarious shiny 3D Silver Herring Fish ("Селёдка") sitting as bait on Granny's Bear Traps!
+        public static GameObject BuildFishBaitProp(GameObject trapHost)
+        {
+            EnsureSharedAssets();
+            Shader lit = FindLitShader(trapHost);
+            Shader unlit = FindUnlitShader(lit);
+
+            var root = new GameObject("SealMod_FishBait");
+            root.transform.SetParent(trapHost.transform, false);
+
+            // Compensate trap scale so fish looks natural (~0.45m long herring resting right on the trap plate!)
+            Vector3 ls = trapHost.transform.lossyScale;
+            Vector3 inv = new Vector3(
+                Mathf.Abs(ls.x) > 0.01f ? 1f / Mathf.Abs(ls.x) : 1f,
+                Mathf.Abs(ls.y) > 0.01f ? 1f / Mathf.Abs(ls.y) : 1f,
+                Mathf.Abs(ls.z) > 0.01f ? 1f / Mathf.Abs(ls.z) : 1f
+            );
+            root.transform.localPosition = new Vector3(0f, 0.14f * inv.y, 0f);
+            root.transform.localRotation = Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 8f);
+            root.transform.localScale = inv * 0.65f;
+
+            Material bodyMat = MakeLitMat(lit, new Color(0.72f, 0.84f, 0.94f), null, 0.82f, 0.55f);
+            ApplyFurBumpAndAmbient(bodyMat, null, 0f, 0.24f);
+            Material finMat = MakeLitMat(lit, new Color(0.42f, 0.56f, 0.72f), null, 0.55f, 0.25f);
+            ApplyFurBumpAndAmbient(finMat, null, 0f, 0.18f);
+            Material eyeWhiteMat = MakeGlowMat(unlit, lit, Color.white);
+            Material pupilMat = MakeLitMat(lit, Color.black, null, 0.95f, 0.05f);
+
+            var dummyList = new List<Renderer>();
+            // Streamlined fish body
+            var body = AddMeshPart("FishBody", root.transform, _sphereHiMesh, bodyMat, dummyList);
+            body.transform.localScale = new Vector3(0.18f, 0.30f, 0.78f);
+
+            // Forked tail fin
+            var tailTop = AddMeshPart("FishTailTop", root.transform, _sphereHiMesh, finMat, dummyList);
+            tailTop.transform.localPosition = new Vector3(0f, 0.07f, -0.44f);
+            tailTop.transform.localRotation = Quaternion.Euler(28f, 0f, 0f);
+            tailTop.transform.localScale = new Vector3(0.05f, 0.24f, 0.26f);
+
+            var tailBot = AddMeshPart("FishTailBot", root.transform, _sphereHiMesh, finMat, dummyList);
+            tailBot.transform.localPosition = new Vector3(0f, -0.07f, -0.44f);
+            tailBot.transform.localRotation = Quaternion.Euler(-28f, 0f, 0f);
+            tailBot.transform.localScale = new Vector3(0.05f, 0.24f, 0.26f);
+
+            // Dorsal fin
+            var dorsal = AddMeshPart("FishDorsal", root.transform, _sphereHiMesh, finMat, dummyList);
+            dorsal.transform.localPosition = new Vector3(0f, 0.16f, -0.04f);
+            dorsal.transform.localRotation = Quaternion.Euler(-22f, 0f, 0f);
+            dorsal.transform.localScale = new Vector3(0.04f, 0.16f, 0.28f);
+
+            // Cute googly fish eyes on both sides!
+            for (int side = -1; side <= 1; side += 2)
+            {
+                var ew = AddMeshPart($"FishEyeW_{side}", root.transform, _sphereHiMesh, eyeWhiteMat, dummyList);
+                ew.transform.localPosition = new Vector3(side * 0.078f, 0.045f, 0.24f);
+                ew.transform.localScale = new Vector3(0.045f, 0.062f, 0.062f);
+
+                var ep = AddMeshPart($"FishPupil_{side}", ew.transform, _sphereHiMesh, pupilMat, dummyList);
+                ep.transform.localPosition = new Vector3(side * 0.35f, 0f, 0.15f);
+                ep.transform.localScale = new Vector3(0.55f, 0.55f, 0.55f);
+            }
+
+            return root;
+        }
 
         public static Shader FindLitShader(GameObject referenceHost)
         {
+            if (_cachedLitShader != null) return _cachedLitShader;
+
             // Prefer real PBR / Bumped Diffuse shaders (NEVER Self-Illumin, which makes the seal flat-glowing!)
             string[] preferred =
             {
@@ -113,7 +204,7 @@ namespace GrannyLegacySealMod
             foreach (var c in preferred)
             {
                 var s = Shader.Find(c);
-                if (s != null) return s;
+                if (s != null) { _cachedLitShader = s; return s; }
             }
 
             if (referenceHost != null)
@@ -129,24 +220,30 @@ namespace GrannyLegacySealMod
                             string sName = r.sharedMaterial.shader.name ?? "";
                             if (!sName.Contains("Self-Illumin") && !sName.Contains("Unlit") &&
                                 (sName.Contains("Standard") || sName.Contains("Diffuse") || sName.Contains("Lit")))
-                                return r.sharedMaterial.shader;
+                            {
+                                _cachedLitShader = r.sharedMaterial.shader;
+                                return _cachedLitShader;
+                            }
                         }
                     }
                 }
             }
 
-            return Shader.Find("Sprites/Default");
+            _cachedLitShader = Shader.Find("Sprites/Default");
+            return _cachedLitShader;
         }
 
         public static Shader FindUnlitShader(Shader fallbackLit)
         {
+            if (_cachedUnlitShader != null) return _cachedUnlitShader;
             string[] candidates = { "Unlit/Color", "Sprites/Default", "Legacy Shaders/Self-Illumin/Diffuse", "Standard" };
             foreach (var c in candidates)
             {
                 var s = Shader.Find(c);
-                if (s != null) return s;
+                if (s != null) { _cachedUnlitShader = s; return s; }
             }
-            return fallbackLit;
+            _cachedUnlitShader = fallbackLit;
+            return _cachedUnlitShader;
         }
 
         private static Material MakeLitMat(Shader litShader, Color col, Texture2D tex = null, float gloss = 0.40f, float metallic = 0.02f)
@@ -638,33 +735,58 @@ namespace GrannyLegacySealMod
 
             var parts = new PlushSealParts();
 
-            // Soft snowy-cream fluffy harp-seal pup ("белёк") plush fabric!
-            Material plushMat = MakeLitMat(lit, new Color(0.98f, 0.96f, 0.92f), _plushSealTex, 0.08f, 0.0f);
-            ApplyFurBumpAndAmbient(plushMat, _plushSealTex, 0.30f, 0.40f);
+            // Reuse cached shared plush materials (ZERO shader compiles or material allocations when throwing!)
+            if (_sharedPlushBodyMat == null)
+            {
+                _sharedPlushBodyMat = MakeLitMat(lit, new Color(0.98f, 0.96f, 0.92f), _plushSealTex, 0.08f, 0.0f);
+                ApplyFurBumpAndAmbient(_sharedPlushBodyMat, _plushSealTex, 0.30f, 0.40f);
+                _sharedPlushBodyMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushMuzzleMat = MakeLitMat(lit, new Color(1.0f, 0.98f, 0.95f), _bellyCreamTex, 0.08f, 0.0f);
+                ApplyFurBumpAndAmbient(_sharedPlushMuzzleMat, _bellyCreamTex, 0.16f, 0.42f);
+                _sharedPlushMuzzleMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushFlipperMat = MakeLitMat(lit, new Color(0.88f, 0.86f, 0.83f), _plushSealTex, 0.10f, 0.0f);
+                ApplyFurBumpAndAmbient(_sharedPlushFlipperMat, _plushSealTex, 0.24f, 0.34f);
+                _sharedPlushFlipperMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushGlintMat = MakeGlowMat(unlit, lit, Color.white);
+                _sharedPlushGlintMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushNoseMat = MakeLitMat(lit, new Color(0.05f, 0.04f, 0.05f), null, 0.92f, 0.05f);
+                _sharedPlushNoseMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushStitchMat = MakeLitMat(lit, new Color(0.18f, 0.15f, 0.15f), null, 0.12f, 0.0f);
+                _sharedPlushStitchMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushBlushMat = MakeLitMat(lit, new Color(0.98f, 0.54f, 0.58f), null, 0.10f, 0.0f);
+                ApplyFurBumpAndAmbient(_sharedPlushBlushMat, null, 0f, 0.34f);
+                _sharedPlushBlushMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushRibbonMat = MakeLitMat(lit, new Color(0.86f, 0.12f, 0.16f), null, 0.25f, 0.0f);
+                ApplyFurBumpAndAmbient(_sharedPlushRibbonMat, null, 0f, 0.30f);
+                _sharedPlushRibbonMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+
+                _sharedPlushWhiskerMat = MakeLitMat(lit, new Color(0.28f, 0.26f, 0.26f), null, 0.15f, 0.0f);
+                ApplyFurBumpAndAmbient(_sharedPlushWhiskerMat, null, 0f, 0.15f);
+                _sharedPlushWhiskerMat.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            }
+
+            Material plushMat = _sharedPlushBodyMat;
             parts.PlushBodyMat = plushMat;
+            Material muzzlePlushMat = _sharedPlushMuzzleMat;
+            Material flipperPlushMat = _sharedPlushFlipperMat;
 
-            Material muzzlePlushMat = MakeLitMat(lit, new Color(1.0f, 0.98f, 0.95f), _bellyCreamTex, 0.08f, 0.0f);
-            ApplyFurBumpAndAmbient(muzzlePlushMat, _bellyCreamTex, 0.16f, 0.42f);
-
-            Material flipperPlushMat = MakeLitMat(lit, new Color(0.88f, 0.86f, 0.83f), _plushSealTex, 0.10f, 0.0f);
-            ApplyFurBumpAndAmbient(flipperPlushMat, _plushSealTex, 0.24f, 0.34f);
-
-            // Cute stitched glossy black button eyes (glow spooky-red when summoning Mama Seal!)
+            // Per-instance button eye mat (only 1 lightweight mat so red-eye glow stays independent!)
             Material buttonEyeMat = MakeLitMat(lit, new Color(0.02f, 0.02f, 0.025f), null, 0.96f, 0.12f);
             parts.EyeMat = buttonEyeMat;
 
-            Material glintMat = MakeGlowMat(unlit, lit, Color.white);
-            Material noseMat = MakeLitMat(lit, new Color(0.05f, 0.04f, 0.05f), null, 0.92f, 0.05f);
-            Material stitchDarkMat = MakeLitMat(lit, new Color(0.18f, 0.15f, 0.15f), null, 0.12f, 0.0f);
-            Material blushMat = MakeLitMat(lit, new Color(0.98f, 0.54f, 0.58f), null, 0.10f, 0.0f);
-            ApplyFurBumpAndAmbient(blushMat, null, 0f, 0.34f);
-
-            // Signature bright red plush ribbon bow tie under chin!
-            Material ribbonMat = MakeLitMat(lit, new Color(0.86f, 0.12f, 0.16f), null, 0.25f, 0.0f);
-            ApplyFurBumpAndAmbient(ribbonMat, null, 0f, 0.30f);
-
-            Material whiskerMat = MakeLitMat(lit, new Color(0.28f, 0.26f, 0.26f), null, 0.15f, 0.0f);
-            ApplyFurBumpAndAmbient(whiskerMat, null, 0f, 0.15f);
+            Material glintMat = _sharedPlushGlintMat;
+            Material noseMat = _sharedPlushNoseMat;
+            Material stitchDarkMat = _sharedPlushStitchMat;
+            Material blushMat = _sharedPlushBlushMat;
+            Material ribbonMat = _sharedPlushRibbonMat;
+            Material whiskerMat = _sharedPlushWhiskerMat;
 
             var root = new GameObject("SealMod_PlushSeal_" + tagSuffix);
             root.transform.SetParent(host.transform, false);

@@ -51,9 +51,10 @@ namespace GrannyLegacySealMod
     }
 
     /// <summary>
-    /// Replaces Granny Legacy's Teddy Bear (world pickup, player's hand TeddyH/TeddyHand/H_TD,
-    /// and crib TeddyObj) with an adorable fluffy 3D Plush Baby Seal ("белёк")!
-    /// Squeaks cutely when picked up and glows spooky-cute red eyes while summoning Mama Seal!
+    /// Replaces Granny Legacy's Teddy Bear EVERYWHERE (world pickups, freshly dropped/thrown prefabs,
+    /// player's hand TeddyH/TeddyHand/H_TE, and crib TeddyObj) with an adorable 3D Plush Baby Seal ("белёк")!
+    /// Features frame-0 drop replacement, elastic physics bounce-squeaks when tossed onto stairs/obstacles,
+    /// and spooky ruby-red glowing eyes when summoning Mama Seal!
     /// </summary>
     public class PlushSealBehaviour : MonoBehaviour
     {
@@ -61,12 +62,17 @@ namespace GrannyLegacySealMod
 
         private PlushSealParts _parts;
         private readonly HashSet<int> _ourRendererIds = new HashSet<int>();
+        private readonly List<Renderer> _cachedOrigRenderers = new List<Renderer>();
         private bool _initialized;
         private bool _isHeldInHand;
         private bool _isCrib;
         private bool _isMenuPreview;
         private bool _forceRedEyesDemo;
         private CribTrigger _cribTrigger;
+        private Rigidbody _rb;
+        private Vector3 _prevVel;
+        private float _bounceSquash;
+        private float _bounceSfxCooldown;
         private float _hideScanTimer;
         private float _squeakCooldown;
         private bool _wasActive;
@@ -88,6 +94,14 @@ namespace GrannyLegacySealMod
 
             SealAudioBank.EnsureLoaded(Plugin.PluginDir);
 
+            // Clean up any stale cloned SealMod_ child in case Unity instantiated a clone of a modded Teddy!
+            for (int c = transform.childCount - 1; c >= 0; c--)
+            {
+                var ch = transform.GetChild(c);
+                if (ch != null && ch.name != null && ch.name.StartsWith("SealMod_"))
+                    Destroy(ch.gameObject);
+            }
+
             // Measure original Teddy's exact local bounding box (works even if Teddy is currently inactive!)
             MeasureOriginalTeddyLocalBounds(out Vector3 localCenter, out float localMinY, out float origWorldHeight, out Vector3 invScale);
 
@@ -101,7 +115,7 @@ namespace GrannyLegacySealMod
             }
             else
             {
-                // Canonical plush height is ~0.56 units; match original Teddy's real world height (works for both 0.18m hand & 1.43m world!)
+                // Canonical plush height is ~0.56 units; match original Teddy's real world height cleanly!
                 float targetWorldH = origWorldHeight > 0.04f
                     ? Mathf.Clamp(origWorldHeight * 1.06f, 0.10f, 1.85f)
                     : (isHeldInHand ? 0.22f : 1.35f);
@@ -119,20 +133,21 @@ namespace GrannyLegacySealMod
             if (!isMenuPreview)
             {
                 HideOriginalTeddyRenderers();
+                _rb = GetComponent<Rigidbody>() ?? GetComponentInParent<Rigidbody>();
             }
 
-            if (isHeldInHand || isMenuPreview)
-            {
-                var sfxGo = new GameObject("PlushSqueakSource");
-                sfxGo.transform.SetParent(_parts.Root.transform, false);
-                _sfxSource = sfxGo.AddComponent<AudioSource>();
-                _sfxSource.playOnAwake = false;
-                _sfxSource.spatialBlend = 0f;
-                _sfxSource.volume = 0.85f;
-            }
+            // AudioSource on EVERY plush seal so both pickup AND stair-bounce squeaks work!
+            var sfxGo = new GameObject("PlushSqueakSource");
+            sfxGo.transform.SetParent(_parts.Root.transform, false);
+            _sfxSource = sfxGo.AddComponent<AudioSource>();
+            _sfxSource.playOnAwake = false;
+            _sfxSource.spatialBlend = (isHeldInHand || isMenuPreview) ? 0f : 0.88f;
+            _sfxSource.minDistance = 2.0f;
+            _sfxSource.maxDistance = 22.0f;
+            _sfxSource.volume = 0.88f;
 
             _wasActive = gameObject.activeInHierarchy;
-            Plugin.Log.LogInfo($"[PlushSeal] Replaced Teddy '{gameObject.name}' ({tag})! origH={origWorldHeight:F2}, scale={_basePlushScale}");
+            Plugin.Log.LogInfo($"[PlushSeal] Replaced Teddy '{gameObject.name}' ({tag})! origH={origWorldHeight:F2}, scale={_basePlushScale}, hasRb={_rb != null}");
         }
 
         public void SetForceRedEyesDemo(bool red)
@@ -144,11 +159,24 @@ namespace GrannyLegacySealMod
         public void PlaySqueak()
         {
             if (_squeakCooldown > 0f) return;
-            _squeakCooldown = 1.2f;
+            _squeakCooldown = 1.0f;
             if (_sfxSource != null && SealAudioBank.SealPlushSqueak != null)
             {
                 _sfxSource.pitch = UnityEngine.Random.Range(0.94f, 1.08f);
                 _sfxSource.PlayOneShot(SealAudioBank.SealPlushSqueak, 0.90f);
+            }
+        }
+
+        private void PlayBounceSqueak(float intensity)
+        {
+            if (_bounceSfxCooldown > 0f) return;
+            _bounceSfxCooldown = 0.24f;
+            _bounceSquash = Mathf.Clamp01(0.45f + intensity * 0.12f);
+            var clip = SealAudioBank.SealPlushBounce ?? SealAudioBank.SealPlushSqueak;
+            if (_sfxSource != null && clip != null)
+            {
+                _sfxSource.pitch = UnityEngine.Random.Range(0.92f, 1.24f);
+                _sfxSource.PlayOneShot(clip, Mathf.Clamp(0.45f + intensity * 0.10f, 0.45f, 0.95f));
             }
         }
 
@@ -169,7 +197,7 @@ namespace GrannyLegacySealMod
             Vector3 maxL = new Vector3(float.MinValue, float.MinValue, float.MinValue);
             bool found = false;
 
-            // 1. Inspect MeshFilters directly (works accurately even on INACTIVE TeddyHand / Crib Teddy!)
+            // 1. Inspect MeshFilters directly (works accurately even on INACTIVE TeddyHand / Crib / Prefab Teddy!)
             var mfs = GetComponentsInChildren<MeshFilter>(true);
             if (mfs != null)
             {
@@ -245,26 +273,46 @@ namespace GrannyLegacySealMod
             return false;
         }
 
-        private void HideOriginalTeddyRenderers()
+        public void HideOriginalTeddyRenderers()
         {
-            var rends = GetComponentsInChildren<Renderer>(true);
-            if (rends == null) return;
-            for (int i = 0; i < rends.Length; i++)
+            if (_cachedOrigRenderers.Count == 0)
             {
-                var r = rends[i];
-                if (r == null) continue;
-                if (_ourRendererIds.Contains(r.GetInstanceID())) continue;
-                if (IsInsideOurPlush(r.transform)) continue;
-                if (r.enabled) r.enabled = false;
+                var rends = GetComponentsInChildren<Renderer>(true);
+                if (rends != null)
+                {
+                    for (int i = 0; i < rends.Length; i++)
+                    {
+                        var r = rends[i];
+                        if (r == null) continue;
+                        if (_ourRendererIds.Contains(r.GetInstanceID())) continue;
+                        if (IsInsideOurPlush(r.transform)) continue;
+                        _cachedOrigRenderers.Add(r);
+                    }
+                }
             }
+            for (int i = 0; i < _cachedOrigRenderers.Count; i++)
+            {
+                var r = _cachedOrigRenderers[i];
+                if (r != null && r.enabled) r.enabled = false;
+            }
+        }
+
+        public void Start()
+        {
+            if (_initialized && !_isMenuPreview)
+                HideOriginalTeddyRenderers();
         }
 
         public void OnEnable()
         {
-            if (_initialized && _isHeldInHand)
+            if (_initialized)
             {
-                HideOriginalTeddyRenderers();
-                PlaySqueak();
+                if (!_isMenuPreview) HideOriginalTeddyRenderers();
+                if (_isHeldInHand)
+                {
+                    PlaySqueak();
+                    SealToastHud.Show("🧸 Плюшевый тюленчик призвал Маму-тюленя!");
+                }
             }
         }
 
@@ -275,21 +323,37 @@ namespace GrannyLegacySealMod
             if (dt <= 0.00001f) return;
 
             if (_squeakCooldown > 0f) _squeakCooldown -= dt;
+            if (_bounceSfxCooldown > 0f) _bounceSfxCooldown -= dt;
+            if (_bounceSquash > 0f) _bounceSquash = Mathf.MoveTowards(_bounceSquash, 0f, dt * 4.5f);
 
             bool activeNow = gameObject.activeInHierarchy;
             if (activeNow && !_wasActive && _isHeldInHand)
             {
                 PlaySqueak();
+                SealToastHud.Show("🧸 Плюшевый тюленчик призвал Маму-тюленя!");
             }
             _wasActive = activeNow;
 
+            // Zero-allocation cached hide check (every 0.5s, 0 allocations!)
             if (!_isMenuPreview)
             {
                 _hideScanTimer -= dt;
                 if (_hideScanTimer <= 0f)
                 {
-                    _hideScanTimer = 0.35f;
+                    _hideScanTimer = 0.5f;
                     HideOriginalTeddyRenderers();
+                }
+
+                // Detect bounces when thrown/dropped onto stairs or obstacles -> elastic squish + cute squeak!
+                if (!_isHeldInHand && !_isCrib && _rb != null)
+                {
+                    Vector3 curVel = _rb.velocity;
+                    float dv = (curVel - _prevVel).magnitude;
+                    if (dv > 2.2f && _prevVel.magnitude > 1.2f)
+                    {
+                        PlayBounceSqueak(dv);
+                    }
+                    _prevVel = curVel;
                 }
             }
 
@@ -332,11 +396,10 @@ namespace GrannyLegacySealMod
                 float excite = summoning ? Mathf.Sin(t * 16f) * 0.015f : 0f;
                 float bobY = Mathf.Sin(t * 3.2f) * 0.014f;
 
-                _parts.BodyPivot.localPosition = new Vector3(excite, 0.17f + bobY, 0f);
+                _parts.BodyPivot.localPosition = new Vector3(excite, 0.19f + bobY, 0f);
                 _parts.BodyPivot.localRotation = Quaternion.Euler(Mathf.Sin(t * 2.4f) * 4f, 0f, Mathf.Sin(t * 2.8f) * (summoning ? 7f : 4f));
                 _parts.BodyPivot.localScale = new Vector3(1f + breath * 0.035f, 1f - breath * 0.025f, 1f + breath * 0.035f);
 
-                // Cute curious head tilt & wiggle!
                 if (_parts.HeadPivot != null)
                 {
                     float headTilt = Mathf.Sin(t * 1.9f) * 14f;
@@ -344,7 +407,6 @@ namespace GrannyLegacySealMod
                     _parts.HeadPivot.localRotation = Quaternion.Euler(headNod, Mathf.Sin(t * 1.4f) * 12f, headTilt);
                 }
 
-                // Excited stubby plush flippers flapping slightly when held!
                 float flap = Mathf.Sin(t * (summoning ? 14f : 4.5f)) * (summoning ? 16f : 7f);
                 if (_parts.LeftFlipperPivot != null)
                     _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(14f, 38f + flap * 0.5f, 44f - flap);
@@ -353,7 +415,6 @@ namespace GrannyLegacySealMod
                 if (_parts.TailPivot != null)
                     _parts.TailPivot.localRotation = Quaternion.Euler(0f, Mathf.Sin(t * 10f) * 18f, 0f);
 
-                // In player's hand, face the adorable plush seal toward the player camera so they see its cute face!
                 if (_isHeldInHand && Camera.main != null)
                 {
                     Vector3 toCam = Camera.main.transform.position - _parts.Root.transform.position;
@@ -366,7 +427,9 @@ namespace GrannyLegacySealMod
             }
             else
             {
-                // World pickup / Crib plushie: gentle cozy plush presence!
+                // World pickup / thrown / Crib plushie: elastic squash on bounce + gentle head charm!
+                float sq = Mathf.Sin(_bounceSquash * Mathf.PI) * 0.24f;
+                _parts.BodyPivot.localScale = new Vector3(1f + sq, 1f - sq * 0.85f, 1f + sq);
                 float gentle = Mathf.Sin(t * 2.2f);
                 if (_parts.HeadPivot != null)
                     _parts.HeadPivot.localRotation = Quaternion.Euler(0f, 0f, gentle * 4.5f);

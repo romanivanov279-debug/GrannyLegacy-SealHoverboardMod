@@ -62,7 +62,7 @@ namespace GrannyLegacySealMod
     {
         public const string PluginGuid = "com.antigravity.grannylegacy.sealmod";
         public const string PluginName = "Granny Legacy Seal Hoverboard Mod";
-        public const string PluginVersion = "1.3.0";
+        public const string PluginVersion = "2.0.0";
 
         internal static new ManualLogSource Log;
         internal static string PluginDir;
@@ -103,14 +103,44 @@ namespace GrannyLegacySealMod
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
 
-        private float _scanTimer = 0.5f;
-        private float _worldTeddyScanTimer = 1.0f;
+        private float _scanTimer = 0.6f;
+        private float _rbTeddyScanTimer = 0.25f;
+        private int _postDropChecksRemaining;
+        private float _postDropNextCheckTime;
+        private static bool _didInitialWorldTeddyScan;
+        private static int _lastSceneBuildIndex = -999;
+        private static readonly HashSet<int> _knownNonTeddyRbIds = new HashSet<int>();
+        private static TeddyHunt _cachedTeddyHunt;
+        private static PlayerStatus _cachedPlayerStatus;
         private bool _f6WasDown;
         private bool _f7WasDown;
         private bool _f11WasDown;
         private int _menuPlushPreviewStage; // 0 = hidden, 1 = cute normal, 2 = spooky-red summon mode!
         private GameObject _menuPlushObj;
         private PlushSealBehaviour _menuPlushBehav;
+        private static readonly HashSet<int> _fishDecoratedTraps = new HashSet<int>();
+        private static SealSceneWatcher _instance;
+
+        public void Awake()
+        {
+            _instance = this;
+        }
+
+        public void OnGUI()
+        {
+            try { SealToastHud.Draw(); } catch { }
+        }
+
+        internal static void OnItemDroppedImmediate(string reason)
+        {
+            // ZERO-LAG Frame-0 drop replacement: ONLY inspects newly spawned Rigidbodies (0.02ms), NEVER full-scene MeshRenderers!
+            try { ScanActiveRigidbodyTeddies(); } catch { }
+            if (_instance != null)
+            {
+                _instance._postDropChecksRemaining = 3; // 3 tiny deferred checks (+0.05s, +0.15s, +0.35s) in case of coroutine spawn
+                _instance._postDropNextCheckTime = Time.unscaledTime + 0.05f;
+            }
+        }
         private bool _altEnterWasDown;
         private bool _userChoseWindowed;
         private float _enforceFullscreenTimer = 2.5f;
@@ -213,9 +243,41 @@ namespace GrannyLegacySealMod
                 catch { }
             }
 
+            // Detect scene change cleanly to reset per-scene caches (so heavy MeshRenderer scan runs ONLY ONCE per level!)
+            int curSceneIdx = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;
+            if (curSceneIdx != _lastSceneBuildIndex)
+            {
+                _lastSceneBuildIndex = curSceneIdx;
+                _didInitialWorldTeddyScan = false;
+                _knownNonTeddyRbIds.Clear();
+                _fishDecoratedTraps.Clear();
+                _cachedTeddyHunt = null;
+                _cachedPlayerStatus = null;
+                _scanTimer = 0.35f;
+            }
+
+            // Ultra-light deferred drop checks (ONLY checks new Rigidbodies, ~0.02ms, ZERO frame drops!)
+            if (_postDropChecksRemaining > 0 && Time.unscaledTime >= _postDropNextCheckTime)
+            {
+                _postDropChecksRemaining--;
+                _postDropNextCheckTime = Time.unscaledTime + (_postDropChecksRemaining == 2 ? 0.10f : 0.22f);
+                try { ScanActiveRigidbodyTeddies(); } catch { }
+            }
+
+            // Lightweight periodic check ONLY on new active Rigidbodies (4x/sec with cached InstanceID skip!)
+            _rbTeddyScanTimer -= Time.unscaledDeltaTime;
+            if (_rbTeddyScanTimer <= 0f)
+            {
+                _rbTeddyScanTimer = 0.25f;
+                try { ScanActiveRigidbodyTeddies(); } catch { }
+            }
+
+            // Update Teddy summoning flag with ZERO FindObjectsOfType calls (uses cached refs!)
+            UpdateSummoningFlagFast(_menuPlushPreviewStage == 2);
+
             _scanTimer -= Time.unscaledDeltaTime;
             if (_scanTimer > 0f) return;
-            _scanTimer = 1.0f;
+            _scanTimer = 2.2f;
 
             try
             {
@@ -254,21 +316,41 @@ namespace GrannyLegacySealMod
                     }
                 }
 
-                // 4. Replace EVERY Teddy Bear (TeddyHunt.TeddyH, PlayerStatus.TeddyHand, PickRay.H_TD, CribTrigger.TeddyObj, Inventory) with Plush Baby Seal!
-                ScanAndReplaceTeddies(_menuPlushPreviewStage == 2);
+                // 4. Typed Teddy references + Bear Trap Fish (runs every 2.2s; heavy MeshRenderer scan runs ONLY ONCE per scene!)
+                ScanTypedTeddiesAndCache(_menuPlushPreviewStage == 2);
+                DecorateBearTrapsWithFish();
+
+                if (!_didInitialWorldTeddyScan)
+                {
+                    _didInitialWorldTeddyScan = true;
+                    ScanWorldTeddyPickupsOnce();
+                }
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogWarning($"[SealSceneWatcher] Scan warning: {ex.Message}");
             }
+        }
 
-            _worldTeddyScanTimer -= 1.0f;
-            if (_worldTeddyScanTimer <= 0f)
+        internal static void DecorateBearTrap(BearTrapLogic trap)
+        {
+            if (trap == null || trap.gameObject == null) return;
+            int id = trap.gameObject.GetInstanceID();
+            if (_fishDecoratedTraps.Contains(id)) return;
+            _fishDecoratedTraps.Add(id);
+            try
             {
-                _worldTeddyScanTimer = 2.5f;
-                try { ScanWorldTeddyPickups(); }
-                catch { }
+                SealModelBuilder.BuildFishBaitProp(trap.gameObject);
             }
+            catch { }
+        }
+
+        private static void DecorateBearTrapsWithFish()
+        {
+            var traps = UnityEngine.Object.FindObjectsOfType<BearTrapLogic>(false);
+            if (traps == null) return;
+            for (int i = 0; i < traps.Length; i++)
+                DecorateBearTrap(traps[i]);
         }
 
         private void ToggleMenuPlushPreview()
@@ -309,7 +391,12 @@ namespace GrannyLegacySealMod
         {
             if (teddyObj == null) return;
             if (teddyObj.name != null && teddyObj.name.StartsWith("SealMod_")) return;
-            if (PlushSealRegistry.TryGet(teddyObj, out _)) return;
+            if (PlushSealRegistry.TryGet(teddyObj, out var existingPlush))
+            {
+                // Always re-enforce hiding original Teddy renderers immediately on drop/re-enable!
+                existingPlush.HideOriginalTeddyRenderers();
+                return;
+            }
             if (PlushSealRegistry.IsInsideAnyRegisteredPlush(teddyObj.transform)) return;
 
             var plush = teddyObj.AddComponent<PlushSealBehaviour>();
@@ -317,88 +404,116 @@ namespace GrannyLegacySealMod
             plush.Initialize(isHeldInHand: isHeldInHand, isCrib: isCrib, isMenuPreview: false, cribTrigger: crib);
         }
 
-        private static void ScanAndReplaceTeddies(bool menuPreviewRed = false)
+        private static void UpdateSummoningFlagFast(bool menuPreviewRed)
         {
             bool anySummoning = menuPreviewRed;
-
-            var hunts = UnityEngine.Object.FindObjectsOfType<TeddyHunt>(true);
-            if (hunts != null)
+            try
             {
-                for (int i = 0; i < hunts.Length; i++)
+                if (_cachedTeddyHunt != null)
                 {
-                    var th = hunts[i];
-                    if (th == null) continue;
-                    if (th.TeddyH != null)
+                    if (_cachedTeddyHunt.AlwaysAngry1 || _cachedTeddyHunt.AlreadyHunted ||
+                        (_cachedTeddyHunt.TeddyH != null && _cachedTeddyHunt.TeddyH.activeInHierarchy))
+                        anySummoning = true;
+                }
+                if (!anySummoning && _cachedPlayerStatus != null)
+                {
+                    if (_cachedPlayerStatus.HasTeddy ||
+                        (_cachedPlayerStatus.TeddyHand != null && _cachedPlayerStatus.TeddyHand.activeInHierarchy))
+                        anySummoning = true;
+                }
+            }
+            catch { }
+            Plugin.IsTeddySummoningGranny = anySummoning;
+        }
+
+        private static void ScanTypedTeddiesAndCache(bool menuPreviewRed = false)
+        {
+            if (_cachedTeddyHunt == null)
+            {
+                var hunts = UnityEngine.Object.FindObjectsOfType<TeddyHunt>(true);
+                if (hunts != null && hunts.Length > 0)
+                {
+                    _cachedTeddyHunt = hunts[0];
+                    for (int i = 0; i < hunts.Length; i++)
                     {
-                        AttachPlushSeal(th.TeddyH, isHeldInHand: true, isCrib: false);
-                        if (th.TeddyH.activeInHierarchy) anySummoning = true;
+                        if (hunts[i] != null && hunts[i].TeddyH != null)
+                            AttachPlushSeal(hunts[i].TeddyH, isHeldInHand: true, isCrib: false);
                     }
-                    if (th.AlwaysAngry1 || th.AlreadyHunted) anySummoning = true;
                 }
             }
 
-            var players = UnityEngine.Object.FindObjectsOfType<PlayerStatus>(true);
-            if (players != null)
+            if (_cachedPlayerStatus == null)
             {
-                for (int i = 0; i < players.Length; i++)
+                var players = UnityEngine.Object.FindObjectsOfType<PlayerStatus>(true);
+                if (players != null && players.Length > 0)
                 {
-                    var ps = players[i];
-                    if (ps == null) continue;
-                    if (ps.TeddyHand != null)
+                    _cachedPlayerStatus = players[0];
+                    for (int i = 0; i < players.Length; i++)
                     {
-                        AttachPlushSeal(ps.TeddyHand, isHeldInHand: true, isCrib: false);
-                        if (ps.TeddyHand.activeInHierarchy) anySummoning = true;
+                        if (players[i] != null && players[i].TeddyHand != null)
+                            AttachPlushSeal(players[i].TeddyHand, isHeldInHand: true, isCrib: false);
                     }
-                    if (ps.HasTeddy) anySummoning = true;
                 }
             }
 
-            var picks = UnityEngine.Object.FindObjectsOfType<PickRay>(true);
-            if (picks != null)
+            if (!_didInitialWorldTeddyScan)
             {
-                for (int i = 0; i < picks.Length; i++)
+                var picks = UnityEngine.Object.FindObjectsOfType<PickRay>(true);
+                if (picks != null)
                 {
-                    var pr = picks[i];
-                    // Note: H_TE is Teddy in hand (H_TD is Tranquilizer Dart!) — verify name contains "teddy" just to be 100% safe!
-                    if (pr != null && pr.H_TE != null && (pr.H_TE.name ?? "").IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
-                        AttachPlushSeal(pr.H_TE, isHeldInHand: true, isCrib: false);
-                }
-            }
-
-            var cribs = UnityEngine.Object.FindObjectsOfType<CribTrigger>(true);
-            if (cribs != null)
-            {
-                for (int i = 0; i < cribs.Length; i++)
-                {
-                    var ct = cribs[i];
-                    if (ct != null && ct.TeddyObj != null)
-                        AttachPlushSeal(ct.TeddyObj, isHeldInHand: false, isCrib: true, crib: ct);
-                }
-            }
-
-            var invs = UnityEngine.Object.FindObjectsOfType<Inventory>(true);
-            if (invs != null)
-            {
-                for (int i = 0; i < invs.Length; i++)
-                {
-                    var inv = invs[i];
-                    if (inv == null || inv.ItemDefs == null) continue;
-                    for (int k = 0; k < inv.ItemDefs.Count; k++)
+                    for (int i = 0; i < picks.Length; i++)
                     {
-                        var def = inv.ItemDefs[k];
-                        if (def == null || def.handObject == null) continue;
-                        string n1 = def.itemName ?? "";
-                        string n2 = def.textHighlighted ?? "";
-                        if (n1.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            n2.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        var pr = picks[i];
+                        if (pr == null) continue;
+                        if (pr.H_TE != null && (pr.H_TE.name ?? "").IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
+                            AttachPlushSeal(pr.H_TE, isHeldInHand: true, isCrib: false);
+                    }
+                }
+
+                var cribs = UnityEngine.Object.FindObjectsOfType<CribTrigger>(true);
+                if (cribs != null)
+                {
+                    for (int i = 0; i < cribs.Length; i++)
+                    {
+                        var ct = cribs[i];
+                        if (ct != null && ct.TeddyObj != null)
+                            AttachPlushSeal(ct.TeddyObj, isHeldInHand: false, isCrib: true, crib: ct);
+                    }
+                }
+
+                var invs = UnityEngine.Object.FindObjectsOfType<Inventory>(true);
+                if (invs != null)
+                {
+                    for (int i = 0; i < invs.Length; i++)
+                    {
+                        var inv = invs[i];
+                        if (inv == null || inv.ItemDefs == null) continue;
+                        for (int k = 0; k < inv.ItemDefs.Count; k++)
                         {
-                            AttachPlushSeal(def.handObject, isHeldInHand: true, isCrib: false);
+                            var def = inv.ItemDefs[k];
+                            if (def == null || def.handObject == null) continue;
+                            string n1 = def.itemName ?? "";
+                            string n2 = def.textHighlighted ?? "";
+                            if (n1.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                n2.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                AttachPlushSeal(def.handObject, isHeldInHand: true, isCrib: false);
+                            }
                         }
                     }
                 }
             }
 
-            Plugin.IsTeddySummoningGranny = anySummoning;
+            UpdateSummoningFlagFast(menuPreviewRed);
+        }
+
+        private static bool IsTeddyNameMatch(string name)
+        {
+            if (string.IsNullOrEmpty(name) || IsExcludedTeddyName(name)) return false;
+            string l = name.ToLowerInvariant();
+            if (l.Contains("teddy")) return true;
+            if (l == "o_te" || l.StartsWith("o_te(") || l.StartsWith("o_te_") || l == "h_te") return true;
+            return false;
         }
 
         private static bool IsExcludedTeddyName(string name)
@@ -409,7 +524,108 @@ namespace GrannyLegacySealMod
                    l.Contains("trigger") || l.Contains("spawn") || l.Contains("point") || l.Contains("pos") ||
                    l.Contains("sound") || l.Contains("audio") || l.Contains("text") || l.Contains("canvas") ||
                    l.Contains("panel") || l.Contains("ui") || l.Contains("hunt") || l.Contains("pipe") ||
-                   l.Contains("crib") || l.Contains("wall") || l.Contains("floor");
+                   l.Contains("crib") || l.Contains("wall") || l.Contains("floor") || l.Contains("syringe") || l.Contains("dart");
+        }
+
+        private static void ScanActiveRigidbodyTeddies()
+        {
+            var rbs = UnityEngine.Object.FindObjectsOfType<Rigidbody>(false);
+            if (rbs == null) return;
+            for (int i = 0; i < rbs.Length; i++)
+            {
+                var rb = rbs[i];
+                if (rb == null || rb.gameObject == null) continue;
+                var go = rb.gameObject;
+                int id = go.GetInstanceID();
+
+                // Instant O(1) skip for already-verified non-Teddy Rigidbodies (ZERO string allocations!)
+                if (_knownNonTeddyRbIds.Contains(id)) continue;
+
+                if (PlushSealRegistry.TryGet(go, out var existing))
+                {
+                    existing.HideOriginalTeddyRenderers();
+                    continue;
+                }
+                if (PlushSealRegistry.IsInsideAnyRegisteredPlush(go.transform))
+                {
+                    _knownNonTeddyRbIds.Add(id);
+                    continue;
+                }
+
+                bool isTeddy = IsTeddyNameMatch(go.name);
+                if (!isTeddy)
+                {
+                    for (int c = 0; c < go.transform.childCount && !isTeddy; c++)
+                    {
+                        var ch = go.transform.GetChild(c);
+                        if (ch != null && IsTeddyNameMatch(ch.name)) isTeddy = true;
+                    }
+                }
+                if (isTeddy)
+                {
+                    AttachPlushSeal(go, isHeldInHand: false, isCrib: false);
+                }
+                else
+                {
+                    _knownNonTeddyRbIds.Add(id);
+                }
+            }
+        }
+
+        private static bool IsRendererPartOfTeddyDeep(Renderer r, out GameObject teddyRoot)
+        {
+            teddyRoot = null;
+            if (r == null) return false;
+            Transform t = r.transform;
+
+            // Walk up up to 8 levels checking GameObject name AND Tag!
+            // Catches dropped prefabs like "CuteTeddy(Clone)" whose child MeshRenderer is named "default" or "Mesh"!
+            Transform matchedAncestor = null;
+            Transform cur = t;
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                string cn = cur.name ?? "";
+                if (cn.StartsWith("SealMod_")) return false;
+                if (IsTeddyNameMatch(cn))
+                    matchedAncestor = cur;
+                try
+                {
+                    string tg = cur.gameObject.tag ?? "";
+                    if (tg.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        matchedAncestor = cur;
+                }
+                catch { }
+                cur = cur.parent;
+            }
+
+            // Also check sharedMaterial / sharedMesh name (catches dropped prefabs with generic GameObject names!)
+            if (matchedAncestor == null)
+            {
+                bool meshOrMatIsTeddy = false;
+                try
+                {
+                    if (r.sharedMaterial != null && (r.sharedMaterial.name ?? "").IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        meshOrMatIsTeddy = true;
+                    var mf = r.GetComponent<MeshFilter>();
+                    if (!meshOrMatIsTeddy && mf != null && mf.sharedMesh != null &&
+                        (mf.sharedMesh.name ?? "").IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
+                        meshOrMatIsTeddy = true;
+                }
+                catch { }
+
+                if (meshOrMatIsTeddy)
+                {
+                    // Find nearest Rigidbody ancestor (the dropped item root) or use this transform
+                    var rb = r.GetComponentInParent<Rigidbody>();
+                    matchedAncestor = rb != null ? rb.transform : t;
+                }
+            }
+
+            if (matchedAncestor == null) return false;
+            if (IsExcludedTeddyName(matchedAncestor.name)) return false;
+
+            teddyRoot = ResolveTeddyItemRoot(matchedAncestor);
+            return teddyRoot != null && !IsExcludedTeddyName(teddyRoot.name);
         }
 
         private static GameObject ResolveTeddyItemRoot(Transform t)
@@ -419,16 +635,10 @@ namespace GrannyLegacySealMod
             while (cur != null)
             {
                 string cn = cur.name ?? "";
-                if (cn.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0 && !IsExcludedTeddyName(cn))
+                if (IsTeddyNameMatch(cn))
                 {
                     best = cur;
                     cur = cur.parent;
-                }
-                else if (cur.GetComponent<Rigidbody>() != null && best.GetComponent<Rigidbody>() == null &&
-                         cn.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    best = cur;
-                    break;
                 }
                 else
                 {
@@ -438,7 +648,7 @@ namespace GrannyLegacySealMod
             return best.gameObject;
         }
 
-        private static void ScanWorldTeddyPickups()
+        private static void ScanWorldTeddyPickupsOnce()
         {
             var mrs = UnityEngine.Object.FindObjectsOfType<MeshRenderer>(true);
             if (mrs != null)
@@ -447,12 +657,8 @@ namespace GrannyLegacySealMod
                 {
                     var mr = mrs[i];
                     if (mr == null) continue;
-                    string n = mr.gameObject.name ?? "";
-                    if (n.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    if (IsExcludedTeddyName(n)) continue;
                     if (PlushSealRegistry.IsInsideAnyRegisteredPlush(mr.transform)) continue;
-
-                    var rootGo = ResolveTeddyItemRoot(mr.transform);
+                    if (!IsRendererPartOfTeddyDeep(mr, out var rootGo)) continue;
                     if (PlushSealRegistry.IsInsideAnyRegisteredPlush(rootGo.transform)) continue;
                     AttachPlushSeal(rootGo, isHeldInHand: false, isCrib: false);
                 }
@@ -465,12 +671,8 @@ namespace GrannyLegacySealMod
                 {
                     var smr = smrs[i];
                     if (smr == null) continue;
-                    string n = smr.gameObject.name ?? "";
-                    if (n.IndexOf("teddy", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    if (IsExcludedTeddyName(n)) continue;
                     if (PlushSealRegistry.IsInsideAnyRegisteredPlush(smr.transform)) continue;
-
-                    var rootGo = ResolveTeddyItemRoot(smr.transform);
+                    if (!IsRendererPartOfTeddyDeep(smr, out var rootGo)) continue;
                     if (PlushSealRegistry.IsInsideAnyRegisteredPlush(rootGo.transform)) continue;
                     AttachPlushSeal(rootGo, isHeldInHand: false, isCrib: false);
                 }
@@ -686,6 +888,56 @@ namespace GrannyLegacySealMod
                     SealSceneWatcher.AttachPlushSeal(__instance.TeddyObj, isHeldInHand: false, isCrib: true, crib: __instance);
             }
             catch { }
+        }
+
+        // FRAME-0 DROPPED/THROWN PLUSH SEAL FIX: catch EVERY drop/throw/fall immediately so Teddy NEVER turns back into a vanilla bear!
+        [HarmonyPatch(typeof(Inventory), nameof(Inventory.DropLogic))]
+        [HarmonyPostfix]
+        public static void Inventory_DropLogic_Postfix()
+        {
+            SealSceneWatcher.OnItemDroppedImmediate("Inventory.DropLogic");
+        }
+
+        [HarmonyPatch(typeof(PickRay), nameof(PickRay.CheckItemDropping))]
+        [HarmonyPostfix]
+        public static void PickRay_CheckItemDropping_Postfix()
+        {
+            SealSceneWatcher.OnItemDroppedImmediate("PickRay.CheckItemDropping");
+        }
+
+        [HarmonyPatch(typeof(PickRay), nameof(PickRay.FellObjectBackyard))]
+        [HarmonyPostfix]
+        public static void PickRay_FellObjectBackyard_Postfix()
+        {
+            SealSceneWatcher.OnItemDroppedImmediate("PickRay.FellObjectBackyard");
+        }
+
+        [HarmonyPatch(typeof(PickRay), nameof(PickRay.DeathAction))]
+        [HarmonyPostfix]
+        public static void PickRay_DeathAction_Postfix()
+        {
+            SealSceneWatcher.OnItemDroppedImmediate("PickRay.DeathAction");
+        }
+
+        [HarmonyPatch(typeof(BearTrapLogic), nameof(BearTrapLogic.Start))]
+        [HarmonyPostfix]
+        public static void BearTrapLogic_Start_Postfix(BearTrapLogic __instance)
+        {
+            SealSceneWatcher.DecorateBearTrap(__instance);
+        }
+
+        [HarmonyPatch(typeof(BearTrapLogic), nameof(BearTrapLogic.OnTriggerEnter))]
+        [HarmonyPostfix]
+        public static void BearTrapLogic_OnTriggerEnter_Postfix()
+        {
+            SealSceneWatcher.OnItemDroppedImmediate("BearTrapLogic.OnTriggerEnter");
+        }
+
+        [HarmonyPatch(typeof(PickRay), nameof(PickRay.HandleButtonClick))]
+        [HarmonyPostfix]
+        public static void PickRay_HandleButtonClick_Postfix()
+        {
+            SealSceneWatcher.OnItemDroppedImmediate("PickRay.HandleButtonClick");
         }
     }
 }

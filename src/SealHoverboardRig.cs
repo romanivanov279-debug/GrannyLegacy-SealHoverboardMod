@@ -63,6 +63,13 @@ namespace GrannyLegacySealMod
         private float _impactBurstScale = 1.0f;
         private Vector3 _impactBurstLocalPos;
 
+        // ===== v2.0.0 MEGA EDITION VFX & CAMERA PUNCH =====
+        private SealVfxPool _vfxPool;
+        private float _trailEmitTimer;
+        private float _driftSfxCooldown;
+        private float _camPunchRoll;
+        private float _camPunchPitch;
+
         // ===== LIFELIKE ANIMATION STATE =====
         // 1. Realistic Eyelid Blinking (single & occasional double-blink!)
         private float _nextBlinkTimer = 2.4f;
@@ -184,16 +191,22 @@ namespace GrannyLegacySealMod
             if (!_isDecorativeOnly)
             {
                 SetupAudioSources();
+                Shader lit = SealModelBuilder.FindLitShader(gameObject);
+                Shader unlit = SealModelBuilder.FindUnlitShader(lit);
+                _vfxPool = new SealVfxPool(suffix, 52, unlit, lit, SealModelBuilder.GetSharedSphereMesh());
             }
             else
             {
-                // Lightweight SFX source on Menu seal too so F7 Knockout Demo plays punchy slap & KO sounds!
+                // Lightweight SFX source + star/spark VFX on Menu seal too so F7 Knockout Demo shines!
                 var sfxGo = new GameObject("SealMenuSfxSource");
                 sfxGo.transform.SetParent(_parts.SealRoot.transform, false);
                 _sfxSource = sfxGo.AddComponent<AudioSource>();
                 _sfxSource.playOnAwake = false;
                 _sfxSource.spatialBlend = 0f;
                 _sfxSource.volume = 0.95f;
+                Shader lit = SealModelBuilder.FindLitShader(gameObject);
+                Shader unlit = SealModelBuilder.FindUnlitShader(lit);
+                _vfxPool = new SealVfxPool("Menu", 24, unlit, lit, SealModelBuilder.GetSharedStarMesh());
             }
 
             _prevPos = transform.position;
@@ -425,6 +438,32 @@ namespace GrannyLegacySealMod
             PlayPunchSfx(SealAudioBank.SealKnockoutSlam ?? SealAudioBank.SealFlipperSlap, 1.0f, 1.0f);
             TriggerImpactBurst(new Vector3(0f, 1.08f, 0.78f), 1.75f, 0.36f);
             AddBellyJiggleImpulse(4.5f);
+            ApplyCameraPunch(0f, 16f);
+            if (_vfxPool != null && _parts.ImpactBurstRoot != null)
+            {
+                _vfxPool.EmitBurst(_parts.ImpactBurstRoot.position, 14, new Color(1.0f, 0.85f, 0.18f), 4.2f * _modelScale, 0.18f * _modelScale, 0.55f, -5f, 3.0f);
+            }
+        }
+
+        private void ApplyCameraPunch(float rollDeg, float pitchDeg)
+        {
+            _camPunchRoll = Mathf.Clamp(_camPunchRoll + rollDeg, -24f, 24f);
+            _camPunchPitch = Mathf.Clamp(_camPunchPitch + pitchDeg, -18f, 22f);
+        }
+
+        private void UpdateCameraPunch(float dt)
+        {
+            if (Mathf.Abs(_camPunchRoll) < 0.05f && Mathf.Abs(_camPunchPitch) < 0.05f) return;
+            _camPunchRoll = Mathf.Lerp(_camPunchRoll, 0f, Mathf.Clamp01(dt * 9f));
+            _camPunchPitch = Mathf.Lerp(_camPunchPitch, 0f, Mathf.Clamp01(dt * 9f));
+            try
+            {
+                if (!_isDecorativeOnly && Camera.main != null && _koActive)
+                {
+                    Camera.main.transform.localRotation *= Quaternion.Euler(_camPunchPitch * dt * 5f, 0f, _camPunchRoll * dt * 5f);
+                }
+            }
+            catch { }
         }
 
         public void TriggerChaseSpotted()
@@ -472,6 +511,7 @@ namespace GrannyLegacySealMod
 
             if (_isDecorativeOnly)
             {
+                if (_vfxPool != null) _vfxPool.Update(dt);
                 if (_koActive)
                 {
                     UpdateBreathingAndBellyJiggle(dt, 0f);
@@ -485,6 +525,10 @@ namespace GrannyLegacySealMod
                 }
                 return;
             }
+
+            if (_vfxPool != null) _vfxPool.Update(dt);
+            if (_driftSfxCooldown > 0f) _driftSfxCooldown -= dt;
+            UpdateCameraPunch(dt);
 
             bool grannyVisible = gameObject.activeInHierarchy;
             if (_parts.HoverboardRoot != null && _parts.HoverboardRoot.activeSelf != grannyVisible)
@@ -672,6 +716,9 @@ namespace GrannyLegacySealMod
                     PlayPunchSfx(SealAudioBank.SealFlipperSlap ?? SealAudioBank.SealCrawlSlap, 0.96f, 1.0f);
                     TriggerImpactBurst(new Vector3(-0.14f, 1.14f, 0.56f), 1.15f, 0.24f);
                     AddBellyJiggleImpulse(4.0f);
+                    ApplyCameraPunch(-14f, 4f);
+                    if (_vfxPool != null && _parts.ImpactBurstRoot != null)
+                        _vfxPool.EmitBurst(_parts.ImpactBurstRoot.position, 8, new Color(1.0f, 0.65f, 0.15f), 3.0f * _modelScale, 0.14f * _modelScale, 0.38f, -4f, 2.8f);
                 }
 
                 boardPitch = Mathf.Lerp(-22f, 14f, snap);
@@ -703,6 +750,9 @@ namespace GrannyLegacySealMod
                     PlayPunchSfx(SealAudioBank.SealFlipperSlap ?? SealAudioBank.SealCrawlSlap, 1.15f, 1.0f);
                     TriggerImpactBurst(new Vector3(0.14f, 1.18f, 0.56f), 1.25f, 0.24f);
                     AddBellyJiggleImpulse(-4.2f);
+                    ApplyCameraPunch(16f, 4f);
+                    if (_vfxPool != null && _parts.ImpactBurstRoot != null)
+                        _vfxPool.EmitBurst(_parts.ImpactBurstRoot.position, 9, new Color(1.0f, 0.55f, 0.15f), 3.2f * _modelScale, 0.15f * _modelScale, 0.38f, -4f, 2.8f);
                 }
 
                 boardPitch = Mathf.Lerp(14f, 18f, snap);
@@ -1433,6 +1483,37 @@ namespace GrannyLegacySealMod
             // Hoverboard deck halves tilt differentially when steering!
             SnapHoverboardUnderSeal(forwardLean * 0.55f, turnRoll * 0.32f, diffTilt);
 
+            // v2.0.0 MEGA VFX: Dual-wheel neon plasma trails + RGB chase boost + golden drift sparks!
+            if (_vfxPool != null && horizSpeed > 0.65f && _parts.WheelLeft != null && _parts.WheelRight != null)
+            {
+                _trailEmitTimer -= dt;
+                float interval = IsChasingActive ? 0.032f : 0.085f;
+                if (_trailEmitTimer <= 0f)
+                {
+                    _trailEmitTimer = interval;
+                    Color trailCol = IsChasingActive
+                        ? Color.HSVToRGB((Time.time * 2.2f) % 1f, 0.95f, 1f)
+                        : new Color(0.15f, 0.88f, 1.0f);
+                    float pScale = (IsChasingActive ? 0.085f : 0.052f) * _modelScale;
+                    Vector3 backVel = -transform.forward * (0.8f * _modelScale) + Vector3.up * (0.25f * _modelScale);
+                    _vfxPool.Emit(_parts.WheelLeft.position - transform.forward * (0.16f * _modelScale), backVel, trailCol, pScale, 0.004f, IsChasingActive ? 0.38f : 0.26f, 0.3f, IsChasingActive ? 3.2f : 2.2f);
+                    _vfxPool.Emit(_parts.WheelRight.position - transform.forward * (0.16f * _modelScale), backVel, trailCol, pScale, 0.004f, IsChasingActive ? 0.38f : 0.26f, 0.3f, IsChasingActive ? 3.2f : 2.2f);
+
+                    // Sharp corner drift sparks + futuristic drift whine!
+                    if (Mathf.Abs(yawRate) > 55f && horizSpeed > 2.4f)
+                    {
+                        Vector3 outerWheel = yawRate > 0f ? _parts.WheelLeft.position : _parts.WheelRight.position;
+                        _vfxPool.EmitBurst(outerWheel, 3, new Color(1.0f, 0.78f, 0.18f), 2.4f * _modelScale, 0.055f * _modelScale, 0.32f, -4.5f, 3.2f);
+                        if (_driftSfxCooldown <= 0f && _boardSfxSource != null && SealAudioBank.SealDriftWhoosh != null)
+                        {
+                            _driftSfxCooldown = 1.6f;
+                            _boardSfxSource.pitch = UnityEngine.Random.Range(0.92f, 1.15f);
+                            _boardSfxSource.PlayOneShot(SealAudioBank.SealDriftWhoosh, 0.65f);
+                        }
+                    }
+                }
+            }
+
             if (!disabled && !caught && _stairCooldown <= 0f && horizSpeed > 0.55f)
             {
                 if (DetectUpcomingStairs(out Vector3 throwTarget, out bool goingUp))
@@ -1636,6 +1717,7 @@ namespace GrannyLegacySealMod
             _boardLandRot = Quaternion.Euler(0f, landYaw + UnityEngine.Random.Range(-25f, 25f), 0f);
 
             AddBellyJiggleImpulse(2.0f);
+            SealToastHud.Show(goingUp ? "🛴 Тюлень швырнул гироскутер ВВЕРХ по лестнице!" : "🛴 Тюлень швырнул гироскутер ВНИЗ по лестнице!", 2.4f);
             Plugin.Log.LogInfo($"[SealMod] STAIRS DETECTED ({(goingUp ? "UP" : "DOWN")})! Throwing hoverboard {dist:F1}m ahead to {_boardTargetPos}!");
         }
 
@@ -1705,6 +1787,10 @@ namespace GrannyLegacySealMod
                 {
                     _lastSlapHalfCycle = halfCycle;
                     AddBellyJiggleImpulse(1.9f); // Big chubby belly bounce on every stair flop!
+                    if (_vfxPool != null)
+                    {
+                        _vfxPool.EmitBurst(_parts.SealRoot.transform.position + Vector3.up * (0.12f * _modelScale), 4, new Color(0.85f, 0.82f, 0.76f), 1.4f * _modelScale, 0.08f * _modelScale, 0.35f, -1.5f, 0.8f);
+                    }
                     if (_sfxSource != null && SealAudioBank.SealCrawlSlap != null)
                     {
                         _sfxSource.pitch = UnityEngine.Random.Range(0.85f, 1.22f);
@@ -1883,6 +1969,10 @@ namespace GrannyLegacySealMod
                         _boardSfxSource.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
                         _boardSfxSource.PlayOneShot(SealAudioBank.HoverboardLand, 1.0f);
                     }
+                    if (_vfxPool != null)
+                    {
+                        _vfxPool.EmitBurst(_boardTargetPos + Vector3.up * (0.12f * _modelScale), 10, new Color(0.25f, 0.92f, 1.0f), 2.8f * _modelScale, 0.09f * _modelScale, 0.45f, -3.5f, 2.6f);
+                    }
                 }
             }
             else
@@ -1914,13 +2004,56 @@ namespace GrannyLegacySealMod
             float targetPitch = baseHeadPitch;
             float headBob = IsChasingActive ? Mathf.Sin(Time.time * (168f / 60f) * Mathf.PI * 2f) * 7f : 0f;
 
-            if ((IsChasingActive || caught) && _ai != null && _ai.PlayerHead != null)
+            // Expressive AI reactions: Peppered/Blinded flailing, Opening Door flipper push, Investigating Sound, Searching!
+            bool peppered = false, openingDoor = false, investigating = false, searching = false;
+            try
+            {
+                if (_ai != null)
+                {
+                    peppered = _ai.PepperedEnemy || _ai.IsBlind;
+                    openingDoor = _ai.IsOpeningDoor;
+                    investigating = _ai.IsFollowingSound;
+                    searching = _ai.IsSearching;
+                }
+            }
+            catch { }
+
+            if (peppered)
+            {
+                // Squeezed shut eyes, frantic head shake & sneezing flail when pepper-sprayed!
+                targetYaw = Mathf.Sin(Time.time * 28f) * 34f;
+                targetPitch = -10f + Mathf.Cos(Time.time * 22f) * 14f;
+                if (_parts.EyelidLeftPivot != null) _parts.EyelidLeftPivot.localRotation = Quaternion.Euler(58f, 0f, 0f);
+                if (_parts.EyelidRightPivot != null) _parts.EyelidRightPivot.localRotation = Quaternion.Euler(58f, 0f, 0f);
+                if (_parts.LeftFlipperPivot != null) _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(-28f, 52f + Mathf.Sin(Time.time * 24f) * 20f, -36f);
+                if (_parts.RightFlipperPivot != null) _parts.RightFlipperPivot.localRotation = Quaternion.Euler(-28f, -52f - Mathf.Sin(Time.time * 24f) * 20f, 36f);
+            }
+            else if (openingDoor)
+            {
+                // Reaches right front flipper forward to push the door open!
+                if (_parts.RightFlipperPivot != null)
+                    _parts.RightFlipperPivot.localRotation = Quaternion.Slerp(_parts.RightFlipperPivot.localRotation, Quaternion.Euler(-12f, -72f, 14f), dt * 14f);
+            }
+            else if ((IsChasingActive || caught) && _ai != null && _ai.PlayerHead != null)
             {
                 Vector3 toPlayer = _ai.PlayerHead.position - _parts.HeadPivot.position;
                 Vector3 localDir = _parts.UpperBodyPivot.InverseTransformDirection(toPlayer.normalized);
                 targetYaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -48f, 48f);
                 float lookPitch = -Mathf.Asin(Mathf.Clamp(localDir.y, -0.7f, 0.7f)) * Mathf.Rad2Deg;
                 targetPitch = Mathf.Clamp(baseHeadPitch + lookPitch * 0.55f + headBob, -75f, 28f);
+            }
+            else if (searching)
+            {
+                // Dramatic left-right detective head scanning!
+                targetYaw = Mathf.Sin(Time.time * 2.8f) * 38f;
+                targetPitch = baseHeadPitch + 4f + Mathf.Sin(Time.time * 1.6f) * 8f;
+            }
+            else if (investigating)
+            {
+                // Alert curious perk-up toward noise!
+                targetYaw = Mathf.Sin(Time.time * 2.1f) * 14f;
+                targetPitch = baseHeadPitch - 6f;
+                _currentHeadTiltDeg = Mathf.Lerp(_currentHeadTiltDeg, 16f, dt * 4f);
             }
             else
             {
@@ -2000,6 +2133,7 @@ namespace GrannyLegacySealMod
         public void OnDestroy()
         {
             SealRigRegistry.Unregister(gameObject);
+            if (_vfxPool != null) _vfxPool.Destroy();
             if (_parts != null && _parts.HoverboardRoot != null)
                 Destroy(_parts.HoverboardRoot);
         }

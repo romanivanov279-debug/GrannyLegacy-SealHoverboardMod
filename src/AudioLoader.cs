@@ -18,6 +18,8 @@ namespace GrannyLegacySealMod
         public static AudioClip SealFlipperSlap { get; private set; }
         public static AudioClip SealKnockoutSlam { get; private set; }
         public static AudioClip SealPlushSqueak { get; private set; }
+        public static AudioClip SealPlushBounce { get; private set; }
+        public static AudioClip SealDriftWhoosh { get; private set; }
 
         private static bool _loaded;
 
@@ -45,6 +47,8 @@ namespace GrannyLegacySealMod
             SealFlipperSlap = LoadWav(Path.Combine(audioDir, "seal_flipper_slap.wav"), "SealFlipperSlap");
             SealKnockoutSlam = LoadWav(Path.Combine(audioDir, "seal_knockout_slam.wav"), "SealKnockoutSlam");
             SealPlushSqueak = LoadWav(Path.Combine(audioDir, "seal_plush_squeak.wav"), "SealPlushSqueak");
+            SealPlushBounce = LoadWav(Path.Combine(audioDir, "seal_plush_bounce.wav"), "SealPlushBounce");
+            SealDriftWhoosh = LoadWav(Path.Combine(audioDir, "seal_drift_whoosh.wav"), "SealDriftWhoosh");
         }
 
         private static AudioClip LoadWav(string filePath, string clipName)
