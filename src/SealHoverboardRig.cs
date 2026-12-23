@@ -49,6 +49,20 @@ namespace GrannyLegacySealMod
         private float _attackAnimTimer;
         private float _barkMouthTimer;
 
+        // ===== 4-PHASE FLIPPER KNOCKOUT COMBO STATE =====
+        private bool _koActive;
+        private bool _koIsDemo;
+        private bool _koUnderBed;
+        private float _koTimer;
+        private float _koDuration = 1.18f;
+        private bool _koHit1Fired;
+        private bool _koHit2Fired;
+        private bool _koSlamFired;
+        private float _impactBurstTimer;
+        private float _impactBurstDuration = 0.24f;
+        private float _impactBurstScale = 1.0f;
+        private Vector3 _impactBurstLocalPos;
+
         // ===== LIFELIKE ANIMATION STATE =====
         // 1. Realistic Eyelid Blinking (single & occasional double-blink!)
         private float _nextBlinkTimer = 2.4f;
@@ -171,6 +185,16 @@ namespace GrannyLegacySealMod
             {
                 SetupAudioSources();
             }
+            else
+            {
+                // Lightweight SFX source on Menu seal too so F7 Knockout Demo plays punchy slap & KO sounds!
+                var sfxGo = new GameObject("SealMenuSfxSource");
+                sfxGo.transform.SetParent(_parts.SealRoot.transform, false);
+                _sfxSource = sfxGo.AddComponent<AudioSource>();
+                _sfxSource.playOnAwake = false;
+                _sfxSource.spatialBlend = 0f;
+                _sfxSource.volume = 0.95f;
+            }
 
             _prevPos = transform.position;
             _prevYaw = transform.eulerAngles.y;
@@ -259,14 +283,28 @@ namespace GrannyLegacySealMod
         private void HideOriginalGrannyRenderers()
         {
             var rends = GetComponentsInChildren<Renderer>(true);
-            if (rends == null) return;
-            for (int i = 0; i < rends.Length; i++)
+            if (rends != null)
             {
-                var r = rends[i];
-                if (r == null) continue;
-                if (_ourRendererIds.Contains(r.GetInstanceID())) continue;
-                if (IsInsideSealModHierarchy(r.transform)) continue;
-                if (r.enabled) r.enabled = false;
+                for (int i = 0; i < rends.Length; i++)
+                {
+                    var r = rends[i];
+                    if (r == null) continue;
+                    if (_ourRendererIds.Contains(r.GetInstanceID())) continue;
+                    if (IsInsideSealModHierarchy(r.transform)) continue;
+                    if (r.enabled) r.enabled = false;
+                }
+            }
+            // Also explicitly hide Granny's wooden bat so ONLY the seal's flippers hit the player!
+            if (_ai != null && _ai.Bats != null)
+            {
+                var batRends = _ai.Bats.GetComponentsInChildren<Renderer>(true);
+                if (batRends != null)
+                {
+                    for (int i = 0; i < batRends.Length; i++)
+                    {
+                        if (batRends[i] != null && batRends[i].enabled) batRends[i].enabled = false;
+                    }
+                }
             }
         }
 
@@ -291,9 +329,102 @@ namespace GrannyLegacySealMod
             _boardLaunched = false;
             _boardLanded = false;
             _boardReturning = false;
+            _koActive = false;
+            _koTimer = 0f;
+            _impactBurstTimer = 0f;
+            if (_parts.ImpactBurstRoot != null) _parts.ImpactBurstRoot.gameObject.SetActive(false);
             _prevPos = transform.position;
             SnapHoverboardUnderSeal(0f, 0f, 0f);
             HideOriginalGrannyRenderers();
+        }
+
+        public void TriggerKnockoutAttack(bool underBed, bool isDemo = false)
+        {
+            if (!_initialized || _parts == null || _isRagdollStyle) return;
+            // Don't double-restart if already mid-combo (e.g. SmackTimer + GrannyCaughtYou firing same frame)
+            if (_koActive && _koTimer < 0.75f && !isDemo) return;
+
+            _koActive = true;
+            _koIsDemo = isDemo;
+            _koUnderBed = underBed;
+            _koTimer = 0f;
+            _koHit1Fired = false;
+            _koHit2Fired = false;
+            _koSlamFired = false;
+            _attackAnimTimer = 2.0f;
+
+            // Match Granny's actual jumpscare clip duration when available
+            _koDuration = 1.15f;
+            try
+            {
+                if (_ai != null)
+                {
+                    var clip = underBed ? _ai.UnderBed : _ai.JumpscarePlayer;
+                    if (clip != null && clip.length > 0.5f)
+                        _koDuration = Mathf.Clamp(clip.length, 0.90f, 1.50f);
+                }
+            }
+            catch { }
+
+            // Immediately hide Granny's bat/meshes & recall hoverboard cleanly under the seal for the dramatic wheelie!
+            HideOriginalGrannyRenderers();
+            if (!_isDecorativeOnly && _state != SealMoveState.Riding)
+            {
+                _state = SealMoveState.Riding;
+                _crawlBlend = 0f;
+                _boardLaunched = false;
+                _boardLanded = false;
+                _boardReturning = false;
+            }
+            SnapHoverboardUnderSeal(-16f, 0f, 0f);
+
+            // Opening angry battle bark!
+            PlayBark();
+            AddBellyJiggleImpulse(2.2f);
+            Plugin.Log.LogInfo($"[SealMod] FLIPPER KNOCKOUT COMBO started! (underBed={underBed}, demo={isDemo}, dur={_koDuration:F2}s)");
+        }
+
+        public void OnKnockoutImpactConfirmed()
+        {
+            if (!_initialized || _parts == null) return;
+            if (!_koActive)
+            {
+                TriggerKnockoutAttack(underBed: false, isDemo: false);
+            }
+            // Guarantee the mega-slam KO impact & audio fire right on the knockout frame!
+            if (!_koSlamFired)
+            {
+                FireKnockoutMegaSlamImpact();
+            }
+        }
+
+        private void PlayPunchSfx(AudioClip clip, float pitch, float volume)
+        {
+            if (_sfxSource == null || clip == null) return;
+            float prevBlend = _sfxSource.spatialBlend;
+            _sfxSource.spatialBlend = 0.12f; // Loud & visceral right in player's face!
+            _sfxSource.pitch = pitch;
+            _sfxSource.PlayOneShot(clip, volume);
+            _sfxSource.spatialBlend = prevBlend;
+        }
+
+        private void TriggerImpactBurst(Vector3 localPos, float scale, float duration)
+        {
+            if (_parts.ImpactBurstRoot == null) return;
+            _impactBurstLocalPos = localPos;
+            _impactBurstScale = scale;
+            _impactBurstDuration = duration;
+            _impactBurstTimer = duration;
+            _parts.ImpactBurstRoot.localPosition = localPos;
+            _parts.ImpactBurstRoot.gameObject.SetActive(true);
+        }
+
+        private void FireKnockoutMegaSlamImpact()
+        {
+            _koSlamFired = true;
+            PlayPunchSfx(SealAudioBank.SealKnockoutSlam ?? SealAudioBank.SealFlipperSlap, 1.0f, 1.0f);
+            TriggerImpactBurst(new Vector3(0f, 1.08f, 0.78f), 1.75f, 0.36f);
+            AddBellyJiggleImpulse(4.5f);
         }
 
         public void TriggerChaseSpotted()
@@ -341,7 +472,17 @@ namespace GrannyLegacySealMod
 
             if (_isDecorativeOnly)
             {
-                UpdateMenuDecorative(dt);
+                if (_koActive)
+                {
+                    UpdateBreathingAndBellyJiggle(dt, 0f);
+                    UpdateKnockoutAttack(dt);
+                    UpdateImpactBurstVisuals(dt);
+                }
+                else
+                {
+                    UpdateMenuDecorative(dt);
+                    UpdateImpactBurstVisuals(dt);
+                }
                 return;
             }
 
@@ -418,16 +559,27 @@ namespace GrannyLegacySealMod
             if (_barkMouthTimer > 0f) _barkMouthTimer -= dt;
             if (_attackAnimTimer > 0f) _attackAnimTimer -= dt;
 
-            bool caught = _ai != null && _ai.CaughtPlayer;
+            bool caught = (_ai != null && _ai.CaughtPlayer) || (_ai != null && _ai.PlayerStatus != null && _ai.PlayerStatus.IsJumpscared);
             bool disabled = _ai != null && (_ai.IsDying || !gameObject.activeInHierarchy);
-            if (caught && _attackAnimTimer <= 0f)
+            if (caught && !_koActive && _attackAnimTimer <= 0f)
             {
-                _attackAnimTimer = 1.4f;
-                PlayBark();
+                TriggerKnockoutAttack(underBed: false, isDemo: false);
             }
 
             // Update organic life layers (breathing, belly jiggle, blinking, sniffing, idle fidgets!)
             UpdateBreathingAndBellyJiggle(dt, horizSpeed);
+
+            if (_koActive)
+            {
+                // Keep Granny's bat 100% hidden every frame during the knockout animation!
+                HideOriginalGrannyRenderers();
+                UpdateKnockoutAttack(dt);
+                UpdateImpactBurstVisuals(dt);
+                UpdateHoverboardHum(dt, 4.5f, disabled);
+                return;
+            }
+
+            UpdateImpactBurstVisuals(dt);
             UpdateBlinkingAndEyeSaccades(dt, caught);
             UpdateSniffAndWhiskers(dt, horizSpeed);
             UpdateIdleFidgets(dt, horizSpeed < 0.35f && _state == SealMoveState.Riding && !IsChasingActive && !caught);
@@ -455,6 +607,321 @@ namespace GrannyLegacySealMod
 
             UpdateHeadAndExpressions(dt, caught, horizSpeed);
             UpdateHoverboardHum(dt, horizSpeed, disabled);
+        }
+
+        // ===================== EPIC 4-PHASE FLIPPER KNOCKOUT ANIMATION! =====================
+        private void UpdateKnockoutAttack(float dt)
+        {
+            _koTimer += dt;
+            float u = _koTimer / Mathf.Max(0.75f, _koDuration);
+            float t = Time.time;
+
+            // Default pose values sculpted across the 4 cinematic phases
+            Vector3 bodyPos = new Vector3(0f, 0.25f, 0f);
+            Vector3 bodyEuler = Vector3.zero;
+            Vector3 upperEuler = Vector3.zero;
+            Vector3 torsoScale = Vector3.one;
+            Vector3 neckEuler = Vector3.zero;
+            Vector3 headEuler = Vector3.zero;
+            Vector3 leftFlipEuler = new Vector3(10f, -15f, 40f);
+            Vector3 rightFlipEuler = new Vector3(10f, 15f, -40f);
+            Vector3 leftTipEuler = Vector3.zero;
+            Vector3 rightTipEuler = Vector3.zero;
+            float boardPitch = 0f;
+            float boardRoll = 0f;
+            float boardDiff = 0f;
+            float wheelSpinSpeed = 680f;
+            float jawOpen = 30f;
+            float browAngryDeg = 44f;
+            float lidDeg = -86f; // Wide intense psycho eyes!
+            bool wagTongue = true;
+
+            float underBedPitchOffset = _koUnderBed ? 26f : 0f;
+
+            if (u < 0.24f)
+            {
+                // PHASE 1: DRAMATIC HOVERBOARD WHEELIE & BOXER WIND-UP!
+                float p = Mathf.Clamp01(u / 0.24f);
+                float ease = 1f - (1f - p) * (1f - p);
+
+                boardPitch = Mathf.Lerp(0f, -22f, ease); // Hoverboard pops a wheelie!
+                boardDiff = Mathf.Lerp(0f, 12f, ease);
+                bodyPos = new Vector3(0f, 0.25f + 0.08f * ease, -0.10f * ease);
+                bodyEuler = new Vector3(underBedPitchOffset - 18f * ease, 0f, -8f * ease);
+                upperEuler = new Vector3(-12f * ease, 54f * ease, -10f * ease); // Coils way back right!
+                torsoScale = new Vector3(1f - 0.06f * ease, 1f + 0.11f * ease, 1f - 0.04f * ease);
+                neckEuler = new Vector3(4f * ease, -24f * ease, 6f * ease);
+                headEuler = new Vector3(-6f * ease, -24f * ease, 0f); // Eyes STAY locked on player!
+
+                // Right flipper (+X) winds WAY BACKWARD (+Y) & HIGH (+Z); Left flipper (-X) braces forward (+Y)!
+                rightFlipEuler = new Vector3(Mathf.Lerp(10f, -24f, ease), Mathf.Lerp(-15f, 64f, ease), Mathf.Lerp(-40f, 52f, ease));
+                rightTipEuler = new Vector3(0f, 26f * ease, 18f * ease);
+                leftFlipEuler = new Vector3(Mathf.Lerp(10f, 18f, ease), Mathf.Lerp(15f, 36f, ease), Mathf.Lerp(40f, -14f, ease));
+                leftTipEuler = new Vector3(0f, -12f * ease, -10f * ease);
+                jawOpen = 38f * ease;
+            }
+            else if (u < 0.44f)
+            {
+                // PHASE 2A: EXPLOSIVE RIGHT FLIPPER CROSS-SLAP RIGHT ACROSS THE SCREEN!
+                float p = Mathf.Clamp01((u - 0.24f) / 0.20f);
+                float snap = 1f - Mathf.Pow(1f - p, 3f);
+
+                if (!_koHit1Fired && u >= 0.29f)
+                {
+                    _koHit1Fired = true;
+                    PlayPunchSfx(SealAudioBank.SealFlipperSlap ?? SealAudioBank.SealCrawlSlap, 0.96f, 1.0f);
+                    TriggerImpactBurst(new Vector3(-0.14f, 1.14f, 0.56f), 1.15f, 0.24f);
+                    AddBellyJiggleImpulse(4.0f);
+                }
+
+                boardPitch = Mathf.Lerp(-22f, 14f, snap);
+                boardRoll = Mathf.Lerp(0f, -12f, snap);
+                bodyPos = new Vector3(0f, 0.25f + 0.04f * (1f - snap), Mathf.Lerp(-0.10f, 0.26f, snap));
+                bodyEuler = new Vector3(underBedPitchOffset + Mathf.Lerp(-18f, 22f, snap), 0f, Mathf.Lerp(-8f, 14f, snap));
+                upperEuler = new Vector3(Mathf.Lerp(-12f, 16f, snap), Mathf.Lerp(54f, -62f, snap), Mathf.Lerp(-10f, 14f, snap));
+                torsoScale = new Vector3(1f + 0.10f * Mathf.Sin(p * Mathf.PI), 1f - 0.08f * Mathf.Sin(p * Mathf.PI), 1f + 0.08f * Mathf.Sin(p * Mathf.PI));
+                neckEuler = new Vector3(0f, Mathf.Lerp(-24f, 28f, snap), -8f * snap);
+                headEuler = new Vector3(4f * snap, Mathf.Lerp(-24f, 28f, snap), 0f);
+
+                // Right flipper (+X) whips FORWARD (-Y) straight across camera! Left flipper (-X) coils BACKWARD (-Y) for Hit 2!
+                rightFlipEuler = new Vector3(Mathf.Lerp(-24f, 14f, snap), Mathf.Lerp(64f, -86f, snap), Mathf.Lerp(52f, 12f, snap));
+                rightTipEuler = new Vector3(0f, Mathf.Lerp(26f, -34f, snap), -14f * snap);
+                leftFlipEuler = new Vector3(Mathf.Lerp(18f, -24f, snap), Mathf.Lerp(36f, -64f, snap), Mathf.Lerp(-14f, -52f, snap));
+                leftTipEuler = new Vector3(0f, -24f * snap, -18f * snap);
+                jawOpen = 26f + 12f * (1f - p);
+                lidDeg = -52f; // Fierce impact squint!
+            }
+            else if (u < 0.64f)
+            {
+                // PHASE 2B: LIGHTNING LEFT FLIPPER BACKHAND COUNTER-SLAP!
+                float p = Mathf.Clamp01((u - 0.44f) / 0.20f);
+                float snap = 1f - Mathf.Pow(1f - p, 3f);
+
+                if (!_koHit2Fired && u >= 0.49f)
+                {
+                    _koHit2Fired = true;
+                    PlayPunchSfx(SealAudioBank.SealFlipperSlap ?? SealAudioBank.SealCrawlSlap, 1.15f, 1.0f);
+                    TriggerImpactBurst(new Vector3(0.14f, 1.18f, 0.56f), 1.25f, 0.24f);
+                    AddBellyJiggleImpulse(-4.2f);
+                }
+
+                boardPitch = Mathf.Lerp(14f, 18f, snap);
+                boardRoll = Mathf.Lerp(-12f, 14f, snap);
+                bodyPos = new Vector3(0f, 0.26f, Mathf.Lerp(0.22f, 0.29f, snap));
+                bodyEuler = new Vector3(underBedPitchOffset + 20f, 0f, Mathf.Lerp(14f, -15f, snap));
+                upperEuler = new Vector3(14f, Mathf.Lerp(-62f, 64f, snap), Mathf.Lerp(14f, -14f, snap));
+                torsoScale = new Vector3(1f + 0.11f * Mathf.Sin(p * Mathf.PI), 1f - 0.08f * Mathf.Sin(p * Mathf.PI), 1f + 0.09f * Mathf.Sin(p * Mathf.PI));
+                neckEuler = new Vector3(0f, Mathf.Lerp(28f, -30f, snap), 10f * snap);
+                headEuler = new Vector3(5f, Mathf.Lerp(28f, -30f, snap), 0f);
+
+                // Left flipper (-X) whips FORWARD (+Y) across face! Right flipper swings back ready to raise overhead!
+                leftFlipEuler = new Vector3(Mathf.Lerp(-24f, 14f, snap), Mathf.Lerp(-64f, 86f, snap), Mathf.Lerp(-52f, -12f, snap));
+                leftTipEuler = new Vector3(0f, Mathf.Lerp(-24f, 34f, snap), 14f * snap);
+                rightFlipEuler = new Vector3(Mathf.Lerp(14f, -20f, snap), Mathf.Lerp(-86f, 24f, snap), Mathf.Lerp(12f, 52f, snap));
+                jawOpen = 34f;
+                lidDeg = -48f;
+            }
+            else if (u < 0.78f)
+            {
+                // PHASE 3A: OVERHEAD DOUBLE-FLIPPER LEAP WIND-UP (HULK SMASH POSE!)
+                float p = Mathf.Clamp01((u - 0.64f) / 0.14f);
+                float ease = 1f - (1f - p) * (1f - p);
+
+                boardPitch = Mathf.Lerp(18f, -22f, ease);
+                bodyPos = new Vector3(0f, 0.25f + 0.18f * ease, Mathf.Lerp(0.26f, -0.04f, ease));
+                bodyEuler = new Vector3(underBedPitchOffset + Mathf.Lerp(20f, -11f, ease), 0f, 0f);
+                upperEuler = new Vector3(Mathf.Lerp(14f, -12f, ease), Mathf.Lerp(64f, 0f, ease), 0f);
+                torsoScale = new Vector3(1f - 0.08f * ease, 1f + 0.15f * ease, 1f - 0.06f * ease);
+                neckEuler = new Vector3(-6f * ease, 0f, 0f);
+                headEuler = new Vector3(-8f * ease, 0f, 0f);
+
+                // BOTH flippers shoot HIGH OVERHEAD clearly visible above the head before slamming down!
+                leftFlipEuler = new Vector3(Mathf.Lerp(14f, -10f, ease), Mathf.Lerp(86f, 12f, ease), Mathf.Lerp(-12f, -82f, ease));
+                rightFlipEuler = new Vector3(Mathf.Lerp(-20f, -10f, ease), Mathf.Lerp(24f, -12f, ease), Mathf.Lerp(52f, 82f, ease));
+                leftTipEuler = new Vector3(0f, 0f, -20f * ease);
+                rightTipEuler = new Vector3(0f, 0f, 20f * ease);
+                jawOpen = 44f; // Huge battle roar!
+                lidDeg = -90f; // Crazy wide eyes right before the knockout slam!
+            }
+            else if (u < 1.02f)
+            {
+                // PHASE 3B: DOUBLE-FLIPPER MEGA-SMACK KNOCKOUT BLOW STRAIGHT INTO THE CAMERA!
+                float p = Mathf.Clamp01((u - 0.78f) / 0.18f);
+                float slam = 1f - Mathf.Pow(1f - p, 4f); // Ultra-fast impact acceleration!
+
+                if (!_koSlamFired && u >= 0.82f)
+                {
+                    FireKnockoutMegaSlamImpact();
+                }
+
+                boardPitch = Mathf.Lerp(-22f, 20f, slam);
+                bodyPos = new Vector3(0f, Mathf.Lerp(0.43f, 0.22f, slam), Mathf.Lerp(-0.04f, 0.42f, slam));
+                bodyEuler = new Vector3(underBedPitchOffset + Mathf.Lerp(-11f, 22f, slam), 0f, Mathf.Sin(t * 55f) * 3.5f * (1f - p));
+                upperEuler = new Vector3(Mathf.Lerp(-12f, 20f, slam), 0f, 0f);
+                float squash = Mathf.Sin(p * Mathf.PI);
+                torsoScale = new Vector3(1f + 0.16f * squash, 1f - 0.15f * squash, 1f + 0.14f * squash);
+                neckEuler = new Vector3(6f * slam, 0f, 0f);
+                headEuler = new Vector3(6f * slam, 0f, 0f);
+
+                // BOTH flippers slam FORWARD right into the player's eyes (negative Z/positive Z keeps them lifted at camera height!)
+                leftFlipEuler = new Vector3(Mathf.Lerp(-10f, -32f, slam), Mathf.Lerp(12f, 76f, slam), Mathf.Lerp(-82f, -16f, slam));
+                rightFlipEuler = new Vector3(Mathf.Lerp(-10f, -32f, slam), Mathf.Lerp(-12f, -76f, slam), Mathf.Lerp(82f, 16f, slam));
+                leftTipEuler = new Vector3(0f, 26f * slam, 10f * slam);
+                rightTipEuler = new Vector3(0f, -26f * slam, -10f * slam);
+                jawOpen = Mathf.Lerp(44f, 20f, slam);
+                lidDeg = -34f; // Intense impact squint!
+            }
+            else if (u < 1.55f)
+            {
+                // PHASE 4: SMUG VICTORY BOUNCE & CHEEKY BELLY-PAT AS PLAYER BLACKS OUT!
+                float p = Mathf.Clamp01((u - 1.02f) / 0.53f);
+                float rebound = Mathf.SmoothStep(0f, 1f, Mathf.Min(1f, p * 2.5f));
+                float victorySlap = Mathf.Sin(t * 26f);
+
+                boardPitch = Mathf.Lerp(22f, 0f, rebound);
+                wheelSpinSpeed = Mathf.Lerp(680f, 60f, rebound);
+                bodyPos = new Vector3(0f, 0.25f + Mathf.Abs(Mathf.Sin(t * 10f)) * 0.025f, Mathf.Lerp(0.38f, 0.04f, rebound));
+                bodyEuler = new Vector3(Mathf.Lerp(28f, -4f, rebound), 0f, Mathf.Sin(t * 7f) * 6f);
+                upperEuler = new Vector3(Mathf.Lerp(30f, -6f, rebound), Mathf.Sin(t * 6f) * 10f, 0f);
+                neckEuler = new Vector3(0f, 0f, Mathf.Sin(t * 8f) * 14f); // Cheeky victory head tilt!
+                headEuler = new Vector3(-4f, 0f, 0f);
+
+                // Triumphant belly-pats (curled forward onto belly: Left +Y, Right -Y)!
+                float inAng = 36f + victorySlap * 20f;
+                leftFlipEuler = new Vector3(14f, inAng, 38f + victorySlap * 10f);
+                rightFlipEuler = new Vector3(14f, -inAng, -38f - victorySlap * 10f);
+                jawOpen = 22f; // Big happy victory grin with wagging tongue!
+                browAngryDeg = Mathf.Lerp(44f, -8f, rebound);
+                lidDeg = -58f; // Happy smug squint!
+            }
+            else
+            {
+                // End knockout sequence cleanly (returns to menu idle or resets when next day respawns!)
+                _koActive = false;
+                if (_parts.ImpactBurstRoot != null) _parts.ImpactBurstRoot.gameObject.SetActive(false);
+                return;
+            }
+
+            // Apply transforms cleanly
+            _parts.BodyPivot.localPosition = bodyPos;
+            _parts.BodyPivot.localRotation = Quaternion.Euler(bodyEuler);
+            _parts.TorsoTransform.localScale = torsoScale;
+            if (_parts.UpperBodyPivot != null) _parts.UpperBodyPivot.localRotation = Quaternion.Euler(upperEuler);
+            if (_parts.NeckPivot != null) _parts.NeckPivot.localRotation = Quaternion.Euler(neckEuler);
+            if (_parts.HeadPivot != null) _parts.HeadPivot.localRotation = Quaternion.Euler(headEuler);
+
+            if (_parts.LeftFlipperPivot != null) _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(leftFlipEuler);
+            if (_parts.RightFlipperPivot != null) _parts.RightFlipperPivot.localRotation = Quaternion.Euler(rightFlipEuler);
+            if (_parts.LeftFlipperTip != null) _parts.LeftFlipperTip.localRotation = Quaternion.Euler(leftTipEuler);
+            if (_parts.RightFlipperTip != null) _parts.RightFlipperTip.localRotation = Quaternion.Euler(rightTipEuler);
+
+            if (_parts.LeftHindPivot != null) _parts.LeftHindPivot.localRotation = Quaternion.Euler(-boardPitch * 0.5f, -6f, 0f);
+            if (_parts.RightHindPivot != null) _parts.RightHindPivot.localRotation = Quaternion.Euler(-boardPitch * 0.5f, 6f, 0f);
+            if (_parts.TailPivot != null) _parts.TailPivot.localRotation = Quaternion.Euler(0f, Mathf.Sin(t * 28f) * 28f, 0f);
+
+            // Face expressions: furious V-brows, locked eyes, flaring whiskers, open roaring mouth + wagging tongue!
+            if (_parts.EyelidLeftPivot != null) _parts.EyelidLeftPivot.localRotation = Quaternion.Euler(lidDeg, 0f, 0f);
+            if (_parts.EyelidRightPivot != null) _parts.EyelidRightPivot.localRotation = Quaternion.Euler(lidDeg, 0f, 0f);
+            if (_parts.EyeLeftPivot != null) _parts.EyeLeftPivot.localRotation = Quaternion.identity;
+            if (_parts.EyeRightPivot != null) _parts.EyeRightPivot.localRotation = Quaternion.identity;
+
+            if (_parts.BrowLeft != null && _parts.BrowRight != null)
+            {
+                float bY = browAngryDeg > 10f ? 0.194f : 0.214f;
+                Vector3 bScale = browAngryDeg > 10f ? new Vector3(1.38f, 1.42f, 1.2f) : Vector3.one;
+                _parts.BrowLeft.localRotation = Quaternion.Euler(0f, 0f, -browAngryDeg);
+                _parts.BrowRight.localRotation = Quaternion.Euler(0f, 0f, browAngryDeg);
+                _parts.BrowLeft.localPosition = new Vector3(-0.106f, bY, 0.236f);
+                _parts.BrowRight.localPosition = new Vector3(0.106f, bY, 0.236f);
+                _parts.BrowLeft.localScale = bScale;
+                _parts.BrowRight.localScale = bScale;
+            }
+            if (_parts.JawPivot != null)
+                _parts.JawPivot.localRotation = Quaternion.Euler(jawOpen, 0f, 0f);
+            if (_parts.TonguePivot != null)
+            {
+                _parts.TonguePivot.localScale = wagTongue ? Vector3.one : new Vector3(0.01f, 0.01f, 0.01f);
+                _parts.TonguePivot.localPosition = new Vector3(0f, -0.008f, 0.122f);
+                _parts.TonguePivot.localRotation = Quaternion.Euler(14f + Mathf.Sin(t * 24f) * 12f, Mathf.Sin(t * 28f) * 26f, 0f);
+            }
+            if (_parts.WhiskersLeftPivot != null && _parts.WhiskersRightPivot != null)
+            {
+                float brist = Mathf.Sin(t * 42f) * 12f;
+                _parts.WhiskersLeftPivot.localRotation = Quaternion.Euler(brist, -18f, brist * 0.5f);
+                _parts.WhiskersRightPivot.localRotation = Quaternion.Euler(brist, 18f, -brist * 0.5f);
+            }
+
+            // Wheelie hoverboard & aggressive fiery red/gold strobe lights!
+            SnapHoverboardUnderSeal(boardPitch, boardRoll, boardDiff);
+            _wheelAngleL += wheelSpinSpeed * dt;
+            _wheelAngleR += wheelSpinSpeed * dt;
+            if (_parts.WheelLeft != null) _parts.WheelLeft.localRotation = Quaternion.Euler(_wheelAngleL, 0f, 0f);
+            if (_parts.WheelRight != null) _parts.WheelRight.localRotation = Quaternion.Euler(_wheelAngleR, 0f, 0f);
+
+            Color koCol = (Mathf.Sin(t * 36f) > 0f) ? new Color(1.0f, 0.16f, 0.05f) : new Color(1.0f, 0.85f, 0.15f);
+            if (_parts.HoverLight != null)
+            {
+                _parts.HoverLight.color = koCol;
+                _parts.HoverLight.intensity = 2.4f;
+            }
+            if (_parts.HeadlightMat != null)
+            {
+                _parts.HeadlightMat.color = koCol;
+                if (_parts.HeadlightMat.HasProperty("_EmissionColor"))
+                    _parts.HeadlightMat.SetColor("_EmissionColor", koCol * 3.0f);
+            }
+        }
+
+        private void UpdateImpactBurstVisuals(float dt)
+        {
+            if (_parts.ImpactBurstRoot == null) return;
+            if (_impactBurstTimer <= 0f)
+            {
+                if (_parts.ImpactBurstRoot.gameObject.activeSelf)
+                    _parts.ImpactBurstRoot.gameObject.SetActive(false);
+                return;
+            }
+
+            _impactBurstTimer -= dt;
+            float p = 1f - Mathf.Clamp01(_impactBurstTimer / Mathf.Max(0.05f, _impactBurstDuration));
+            float fade = 1f - p * p;
+
+            _parts.ImpactBurstRoot.localPosition = _impactBurstLocalPos + new Vector3(0f, 0f, p * 0.14f);
+
+            // Core spiky comic flash pops big then shrinks rapidly!
+            if (_parts.ImpactCore != null)
+            {
+                float coreS = _impactBurstScale * (0.45f + Mathf.Sin(p * Mathf.PI) * 0.85f) * fade;
+                _parts.ImpactCore.localScale = new Vector3(coreS * 0.65f, coreS * 0.65f, coreS * 0.35f);
+                _parts.ImpactCore.localRotation = Quaternion.Euler(0f, 0f, p * 140f);
+            }
+
+            // Shockwave ring expands swiftly outward!
+            if (_parts.ImpactRing != null)
+            {
+                float ringS = _impactBurstScale * (0.35f + p * 1.65f);
+                float ringThin = Mathf.Max(0.05f, fade);
+                _parts.ImpactRing.localScale = new Vector3(ringS, ringS, ringThin);
+            }
+
+            // Golden dizzy KO stars spin & burst outward!
+            if (_parts.ImpactStarsPivot != null)
+            {
+                float starExpand = _impactBurstScale * (0.55f + p * 1.45f);
+                _parts.ImpactStarsPivot.localScale = new Vector3(starExpand, starExpand, 1f) * Mathf.Max(0.05f, fade);
+                _parts.ImpactStarsPivot.localRotation = Quaternion.Euler(0f, 0f, -p * 260f);
+            }
+
+            if (_parts.ImpactFlashLight != null)
+            {
+                _parts.ImpactFlashLight.intensity = 5.5f * _impactBurstScale * fade;
+            }
+
+            if (_impactBurstTimer <= 0f)
+            {
+                if (_parts.ImpactFlashLight != null) _parts.ImpactFlashLight.intensity = 0f;
+                _parts.ImpactBurstRoot.gameObject.SetActive(false);
+            }
         }
 
         // ===================== ORGANIC LIFE SYSTEMS =====================
@@ -720,13 +1187,13 @@ namespace GrannyLegacySealMod
             }
             else if (_bellySlapTimer > 0f)
             {
-                // Viral seal belly-slap! Flippers curl inward toward belly and slap rhythmically!
+                // Viral seal belly-slap! Flippers curl FORWARD onto the chubby belly and slap rhythmically!
                 float slap = Mathf.Sin(_bellySlapTimer * 32f);
-                float inAngle = 32f + slap * 24f;
-                targetL = Quaternion.Euler(18f, -inAngle, 34f + slap * 10f);
-                targetR = Quaternion.Euler(18f, inAngle, -34f - slap * 10f);
-                tipL = Quaternion.Euler(0f, -18f, 12f);
-                tipR = Quaternion.Euler(0f, 18f, -12f);
+                float inAngle = 36f + slap * 24f;
+                targetL = Quaternion.Euler(14f, inAngle, 34f + slap * 10f);
+                targetR = Quaternion.Euler(14f, -inAngle, -34f - slap * 10f);
+                tipL = Quaternion.Euler(0f, 18f, 12f);
+                tipR = Quaternion.Euler(0f, -18f, -12f);
             }
             else
             {
@@ -743,8 +1210,8 @@ namespace GrannyLegacySealMod
                 // Right flipper: negative Z drops DOWN toward belly, positive Z raises OUTWARD!
                 float zR = -relaxDroop + balanceWave - turnCounter + breathLift;
 
-                targetL = Quaternion.Euler(10f + speedFactor * 10f, -fwdSweep, zL);
-                targetR = Quaternion.Euler(10f + speedFactor * 10f, fwdSweep, zR);
+                targetL = Quaternion.Euler(10f + speedFactor * 10f, fwdSweep, zL);
+                targetR = Quaternion.Euler(10f + speedFactor * 10f, -fwdSweep, zR);
 
                 // Soft outward wrist curl at the flipper tips (gives lifelike organic flexibility!)
                 float tipFlex = Mathf.Sin(_ridePhase - 0.7f) * (8f + speedFactor * 14f);
@@ -864,6 +1331,38 @@ namespace GrannyLegacySealMod
                 _parts.UnderGlowMat.color = col;
                 if (_parts.UnderGlowMat.HasProperty("_EmissionColor"))
                     _parts.UnderGlowMat.SetColor("_EmissionColor", col * 2.0f);
+            }
+
+            // Iconic Granny Teddy-Summon reaction: when player holds the Plush Baby Seal, Mama Seal's eyes glow SPOOKY RED!
+            bool teddySummonAngry = Plugin.IsTeddySummoningGranny;
+            try
+            {
+                if (!teddySummonAngry && _ai != null && _ai.TH != null)
+                    teddySummonAngry = _ai.TH.AlwaysAngry1 || (_ai.TH.TeddyH != null && _ai.TH.TeddyH.activeInHierarchy);
+            }
+            catch { }
+
+            if (_parts.EyeMat != null && _parts.EyeMat.HasProperty("_EmissionColor"))
+            {
+                if (teddySummonAngry)
+                {
+                    _parts.EyeMat.color = new Color(0.95f, 0.02f, 0.02f);
+                    _parts.EyeMat.EnableKeyword("_EMISSION");
+                    float redPulse = 1.25f + Mathf.Sin(Time.time * 11f) * 0.35f;
+                    _parts.EyeMat.SetColor("_EmissionColor", new Color(1.0f, 0.0f, 0.0f) * redPulse);
+                    if (_parts.IrisRimMat != null && _parts.IrisRimMat.HasProperty("_EmissionColor"))
+                    {
+                        _parts.IrisRimMat.EnableKeyword("_EMISSION");
+                        _parts.IrisRimMat.SetColor("_EmissionColor", new Color(0.85f, 0.0f, 0.0f));
+                    }
+                }
+                else
+                {
+                    _parts.EyeMat.color = new Color(0.015f, 0.015f, 0.020f);
+                    _parts.EyeMat.SetColor("_EmissionColor", Color.black);
+                    if (_parts.IrisRimMat != null && _parts.IrisRimMat.HasProperty("_EmissionColor"))
+                        _parts.IrisRimMat.SetColor("_EmissionColor", new Color(0.10f, 0.097f, 0.093f));
+                }
             }
         }
 

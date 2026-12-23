@@ -15,6 +15,9 @@ namespace GrannyLegacySealMod
         public static AudioClip HoverboardMount { get; private set; }
         public static AudioClip SealCrawlSlap { get; private set; }
         public static AudioClip SealBark { get; private set; }
+        public static AudioClip SealFlipperSlap { get; private set; }
+        public static AudioClip SealKnockoutSlam { get; private set; }
+        public static AudioClip SealPlushSqueak { get; private set; }
 
         private static bool _loaded;
 
@@ -39,6 +42,9 @@ namespace GrannyLegacySealMod
             HoverboardMount = LoadWav(Path.Combine(audioDir, "hoverboard_mount.wav"), "HoverboardMount");
             SealCrawlSlap = LoadWav(Path.Combine(audioDir, "seal_crawl_slap.wav"), "SealCrawlSlap");
             SealBark = LoadWav(Path.Combine(audioDir, "seal_bark.wav"), "SealBark");
+            SealFlipperSlap = LoadWav(Path.Combine(audioDir, "seal_flipper_slap.wav"), "SealFlipperSlap");
+            SealKnockoutSlam = LoadWav(Path.Combine(audioDir, "seal_knockout_slam.wav"), "SealKnockoutSlam");
+            SealPlushSqueak = LoadWav(Path.Combine(audioDir, "seal_plush_squeak.wav"), "SealPlushSqueak");
         }
 
         private static AudioClip LoadWav(string filePath, string clipName)

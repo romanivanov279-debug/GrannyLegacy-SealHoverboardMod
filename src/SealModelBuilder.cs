@@ -46,9 +46,31 @@ namespace GrannyLegacySealMod
         public Material HeadlightMat;
         public Material UnderGlowMat;
         public Material BatteryLedMat;
+        public Material EyeMat;
+        public Material IrisRimMat;
+
+        // Cinematic 3D Comic Impact Burst for the Flipper Knockout Attack!
+        public Transform ImpactBurstRoot;
+        public Transform ImpactCore;
+        public Transform ImpactRing;
+        public Transform ImpactStarsPivot;
+        public Light ImpactFlashLight;
 
         public List<Renderer> AllSealRenderers = new List<Renderer>();
         public List<Renderer> AllBoardRenderers = new List<Renderer>();
+    }
+
+    public class PlushSealParts
+    {
+        public GameObject Root;
+        public Transform BodyPivot;
+        public Transform HeadPivot;
+        public Transform LeftFlipperPivot;
+        public Transform RightFlipperPivot;
+        public Transform TailPivot;
+        public Material EyeMat;
+        public Material PlushBodyMat;
+        public List<Renderer> AllRenderers = new List<Renderer>();
     }
 
     public static class SealModelBuilder
@@ -56,6 +78,7 @@ namespace GrannyLegacySealMod
         private static Texture2D _sealFurTex;
         private static Texture2D _sealFurNormTex;
         private static Texture2D _bellyCreamTex;
+        private static Texture2D _plushSealTex;
         private static Texture2D _tireTex;
         private static Texture2D _gripTex;
         private static bool _loggedShaderName;
@@ -72,6 +95,8 @@ namespace GrannyLegacySealMod
         private static Mesh _sphereHiMesh;
         private static Mesh _cylinderMesh;
         private static Mesh _deckHalfMesh;
+        private static Mesh _impactStarMesh;
+        private static Mesh _impactRingMesh;
 
         public static Shader FindLitShader(GameObject referenceHost)
         {
@@ -152,6 +177,7 @@ namespace GrannyLegacySealMod
             if (_sealFurTex == null) _sealFurTex = BuildSealFurTexture();
             if (_sealFurNormTex == null) _sealFurNormTex = BuildSealFurNormalMap();
             if (_bellyCreamTex == null) _bellyCreamTex = BuildBellyCreamTexture();
+            if (_plushSealTex == null) _plushSealTex = BuildPlushSealTexture();
             if (_tireTex == null) _tireTex = BuildTireTexture();
             if (_gripTex == null) _gripTex = BuildGripPadTexture();
 
@@ -168,6 +194,8 @@ namespace GrannyLegacySealMod
             if (_sphereHiMesh == null) _sphereHiMesh = BuildEllipsoidMesh(18, 14, 0.5f, 0.5f, 0.5f);
             if (_cylinderMesh == null) _cylinderMesh = BuildCylinderMesh(24, 0.5f, 1.0f);
             if (_deckHalfMesh == null) _deckHalfMesh = BuildHoverboardDeckMesh();
+            if (_impactStarMesh == null) _impactStarMesh = BuildComicStarMesh(5, 0.50f, 0.21f, 0.14f);
+            if (_impactRingMesh == null) _impactRingMesh = BuildShockwaveRingMesh(28, 0.45f, 0.065f);
         }
 
         private static void ApplyFurBumpAndAmbient(Material m, Texture2D mainTex, float bumpScale, float ambientFill)
@@ -257,6 +285,8 @@ namespace GrannyLegacySealMod
             parts.HeadlightMat = headLightMat;
             parts.UnderGlowMat = underGlowMat;
             parts.BatteryLedMat = batteryLedMat;
+            parts.EyeMat = eyeMat;
+            parts.IrisRimMat = irisRimMat;
 
             // ===================== 1. ARTICULATED LIVE SEAL HIERARCHY =====================
             var sealRoot = new GameObject("SealMod_SealRoot_" + tagSuffix);
@@ -552,6 +582,230 @@ namespace GrannyLegacySealMod
             faceLight.color = new Color(1.0f, 0.93f, 0.84f);
             faceLight.intensity = 1.90f;
             faceLight.range = 10.5f;
+
+            // ===================== 3. 3D COMIC IMPACT BURST (HIDDEN UNTIL KNOCKOUT SLAP!) =====================
+            Material impactCoreMat = MakeGlowMat(unlit, lit, new Color(1.0f, 0.95f, 0.65f));
+            Material impactRingMat = MakeGlowMat(unlit, lit, new Color(1.0f, 0.45f, 0.12f));
+            Material impactStarMat = MakeGlowMat(unlit, lit, new Color(1.0f, 0.86f, 0.18f));
+
+            var burstRoot = new GameObject("SealMod_ImpactBurst").transform;
+            burstRoot.SetParent(sealRoot.transform, false);
+            burstRoot.localPosition = new Vector3(0f, 1.08f, 0.52f);
+            parts.ImpactBurstRoot = burstRoot;
+
+            var coreObj = AddMeshPart("ImpactCore", burstRoot, _impactStarMesh, impactCoreMat, parts.AllSealRenderers);
+            coreObj.transform.localScale = new Vector3(0.62f, 0.62f, 0.38f);
+            parts.ImpactCore = coreObj.transform;
+
+            var ringObj = AddMeshPart("ImpactRing", burstRoot, _impactRingMesh, impactRingMat, parts.AllSealRenderers);
+            ringObj.transform.localScale = Vector3.one;
+            parts.ImpactRing = ringObj.transform;
+
+            var starsPivot = new GameObject("ImpactStars").transform;
+            starsPivot.SetParent(burstRoot, false);
+            parts.ImpactStarsPivot = starsPivot;
+            for (int st = 0; st < 6; st++)
+            {
+                float ang = st * (Mathf.PI * 2f / 6f);
+                var star = AddMeshPart($"KOStar_{st}", starsPivot, _impactStarMesh, impactStarMat, parts.AllSealRenderers);
+                star.transform.localPosition = new Vector3(Mathf.Cos(ang) * 0.36f, Mathf.Sin(ang) * 0.36f, 0.04f);
+                star.transform.localRotation = Quaternion.Euler(0f, 0f, ang * Mathf.Rad2Deg);
+                star.transform.localScale = new Vector3(0.22f, 0.22f, 0.16f);
+            }
+
+            var flashObj = new GameObject("ImpactFlashLight");
+            flashObj.transform.SetParent(burstRoot, false);
+            var flashLight = flashObj.AddComponent<Light>();
+            flashLight.type = LightType.Point;
+            flashLight.color = new Color(1.0f, 0.82f, 0.35f);
+            flashLight.intensity = 0f;
+            flashLight.range = 10f;
+            parts.ImpactFlashLight = flashLight;
+
+            burstRoot.gameObject.SetActive(false);
+
+            return parts;
+        }
+
+        // ===================== ADORABLE 3D PLUSH BABY SEAL (REPLACES TEDDY BEAR!) =====================
+        // Canonical height ~ 0.56 units (from y = 0 bottom to y = 0.56 top of head), facing +Z!
+        public static PlushSealParts BuildPlushBabySeal(GameObject host, string tagSuffix)
+        {
+            EnsureSharedAssets();
+
+            Shader lit = FindLitShader(host);
+            Shader unlit = FindUnlitShader(lit);
+
+            var parts = new PlushSealParts();
+
+            // Soft snowy-cream fluffy harp-seal pup ("белёк") plush fabric!
+            Material plushMat = MakeLitMat(lit, new Color(0.98f, 0.96f, 0.92f), _plushSealTex, 0.08f, 0.0f);
+            ApplyFurBumpAndAmbient(plushMat, _plushSealTex, 0.30f, 0.40f);
+            parts.PlushBodyMat = plushMat;
+
+            Material muzzlePlushMat = MakeLitMat(lit, new Color(1.0f, 0.98f, 0.95f), _bellyCreamTex, 0.08f, 0.0f);
+            ApplyFurBumpAndAmbient(muzzlePlushMat, _bellyCreamTex, 0.16f, 0.42f);
+
+            Material flipperPlushMat = MakeLitMat(lit, new Color(0.88f, 0.86f, 0.83f), _plushSealTex, 0.10f, 0.0f);
+            ApplyFurBumpAndAmbient(flipperPlushMat, _plushSealTex, 0.24f, 0.34f);
+
+            // Cute stitched glossy black button eyes (glow spooky-red when summoning Mama Seal!)
+            Material buttonEyeMat = MakeLitMat(lit, new Color(0.02f, 0.02f, 0.025f), null, 0.96f, 0.12f);
+            parts.EyeMat = buttonEyeMat;
+
+            Material glintMat = MakeGlowMat(unlit, lit, Color.white);
+            Material noseMat = MakeLitMat(lit, new Color(0.05f, 0.04f, 0.05f), null, 0.92f, 0.05f);
+            Material stitchDarkMat = MakeLitMat(lit, new Color(0.18f, 0.15f, 0.15f), null, 0.12f, 0.0f);
+            Material blushMat = MakeLitMat(lit, new Color(0.98f, 0.54f, 0.58f), null, 0.10f, 0.0f);
+            ApplyFurBumpAndAmbient(blushMat, null, 0f, 0.34f);
+
+            // Signature bright red plush ribbon bow tie under chin!
+            Material ribbonMat = MakeLitMat(lit, new Color(0.86f, 0.12f, 0.16f), null, 0.25f, 0.0f);
+            ApplyFurBumpAndAmbient(ribbonMat, null, 0f, 0.30f);
+
+            Material whiskerMat = MakeLitMat(lit, new Color(0.28f, 0.26f, 0.26f), null, 0.15f, 0.0f);
+            ApplyFurBumpAndAmbient(whiskerMat, null, 0f, 0.15f);
+
+            var root = new GameObject("SealMod_PlushSeal_" + tagSuffix);
+            root.transform.SetParent(host.transform, false);
+            root.transform.localPosition = Vector3.zero;
+            root.transform.localRotation = Quaternion.identity;
+            root.transform.localScale = Vector3.one;
+            parts.Root = root;
+
+            var bodyPivot = new GameObject("PlushBodyPivot").transform;
+            bodyPivot.SetParent(root.transform, false);
+            bodyPivot.localPosition = new Vector3(0f, 0.19f, 0f);
+            parts.BodyPivot = bodyPivot;
+
+            // Plump chubby sitting plush body (round huggable bean!)
+            var body = AddMeshPart("PlushTorso", bodyPivot, _sphereHiMesh, plushMat, parts.AllRenderers);
+            body.transform.localScale = new Vector3(0.32f, 0.35f, 0.31f);
+
+            // Cute stitched seam stripe down center of tummy
+            var seam = AddMeshPart("PlushBellySeam", bodyPivot, _sphereHiMesh, stitchDarkMat, parts.AllRenderers);
+            seam.transform.localPosition = new Vector3(0f, -0.01f, 0.152f);
+            seam.transform.localScale = new Vector3(0.008f, 0.23f, 0.008f);
+
+            // Little bright red ribbon bow tie at the neck!
+            var bowRoot = new GameObject("PlushRibbonBow").transform;
+            bowRoot.SetParent(bodyPivot, false);
+            bowRoot.localPosition = new Vector3(0f, 0.135f, 0.115f);
+            bowRoot.localRotation = Quaternion.Euler(14f, 0f, 0f);
+
+            var bowKnot = AddMeshPart("BowKnot", bowRoot, _sphereHiMesh, ribbonMat, parts.AllRenderers);
+            bowKnot.transform.localScale = new Vector3(0.044f, 0.036f, 0.034f);
+            var bowL = AddMeshPart("BowLoopL", bowRoot, _sphereHiMesh, ribbonMat, parts.AllRenderers);
+            bowL.transform.localPosition = new Vector3(-0.048f, 0.004f, -0.004f);
+            bowL.transform.localRotation = Quaternion.Euler(0f, -15f, 16f);
+            bowL.transform.localScale = new Vector3(0.072f, 0.048f, 0.026f);
+            var bowR = AddMeshPart("BowLoopR", bowRoot, _sphereHiMesh, ribbonMat, parts.AllRenderers);
+            bowR.transform.localPosition = new Vector3(0.048f, 0.004f, -0.004f);
+            bowR.transform.localRotation = Quaternion.Euler(0f, 15f, -16f);
+            bowR.transform.localScale = new Vector3(0.072f, 0.048f, 0.026f);
+
+            // Big adorable chubby plush head!
+            var headPivot = new GameObject("PlushHeadPivot").transform;
+            headPivot.SetParent(bodyPivot, false);
+            headPivot.localPosition = new Vector3(0f, 0.16f, 0.02f);
+            parts.HeadPivot = headPivot;
+
+            var head = AddMeshPart("PlushHead", headPivot, _sphereHiMesh, plushMat, parts.AllRenderers);
+            head.transform.localPosition = new Vector3(0f, 0.095f, 0.01f);
+            head.transform.localScale = new Vector3(0.31f, 0.275f, 0.295f);
+
+            // Soft chubby muzzle cushions + cute :3 stitched smile!
+            var muzL = AddMeshPart("PlushMuzL", headPivot, _sphereHiMesh, muzzlePlushMat, parts.AllRenderers);
+            muzL.transform.localPosition = new Vector3(-0.044f, 0.068f, 0.138f);
+            muzL.transform.localScale = new Vector3(0.088f, 0.066f, 0.066f);
+            var muzR = AddMeshPart("PlushMuzR", headPivot, _sphereHiMesh, muzzlePlushMat, parts.AllRenderers);
+            muzR.transform.localPosition = new Vector3(0.044f, 0.068f, 0.138f);
+            muzR.transform.localScale = new Vector3(0.088f, 0.066f, 0.066f);
+
+            var phil = AddMeshPart("PlushPhiltrum", headPivot, _sphereHiMesh, stitchDarkMat, parts.AllRenderers);
+            phil.transform.localPosition = new Vector3(0f, 0.074f, 0.168f);
+            phil.transform.localScale = new Vector3(0.009f, 0.036f, 0.009f);
+            var smL = AddMeshPart("PlushSmileL", headPivot, _sphereHiMesh, stitchDarkMat, parts.AllRenderers);
+            smL.transform.localPosition = new Vector3(-0.024f, 0.052f, 0.165f);
+            smL.transform.localRotation = Quaternion.Euler(0f, -15f, 22f);
+            smL.transform.localScale = new Vector3(0.044f, 0.008f, 0.008f);
+            var smR = AddMeshPart("PlushSmileR", headPivot, _sphereHiMesh, stitchDarkMat, parts.AllRenderers);
+            smR.transform.localPosition = new Vector3(0.024f, 0.052f, 0.165f);
+            smR.transform.localRotation = Quaternion.Euler(0f, 15f, -22f);
+            smR.transform.localScale = new Vector3(0.044f, 0.008f, 0.008f);
+
+            // Cute shiny black button nose!
+            var pNose = AddMeshPart("PlushNose", headPivot, _noseMesh, noseMat, parts.AllRenderers);
+            pNose.transform.localPosition = new Vector3(0f, 0.098f, 0.170f);
+            pNose.transform.localScale = new Vector3(0.68f, 0.65f, 0.65f);
+
+            // Big kawaii glossy button eyes with cute white catchlights!
+            for (int side = -1; side <= 1; side += 2)
+            {
+                string sName = side < 0 ? "L" : "R";
+                var eye = AddMeshPart("PlushEye" + sName, headPivot, _sphereHiMesh, buttonEyeMat, parts.AllRenderers);
+                eye.transform.localPosition = new Vector3(side * 0.070f, 0.128f, 0.132f);
+                eye.transform.localScale = new Vector3(0.062f, 0.066f, 0.048f);
+
+                var g1 = AddMeshPart("PlushGlint1" + sName, eye.transform, _sphereHiMesh, glintMat, parts.AllRenderers);
+                g1.transform.localPosition = new Vector3(-side * 0.14f, 0.18f, 0.42f);
+                g1.transform.localScale = new Vector3(0.32f, 0.32f, 0.22f);
+
+                var g2 = AddMeshPart("PlushGlint2" + sName, eye.transform, _sphereHiMesh, glintMat, parts.AllRenderers);
+                g2.transform.localPosition = new Vector3(side * 0.15f, -0.16f, 0.42f);
+                g2.transform.localScale = new Vector3(0.15f, 0.15f, 0.14f);
+
+                // Rosy pink plush cheeks!
+                var bl = AddMeshPart("PlushBlush" + sName, headPivot, _sphereHiMesh, blushMat, parts.AllRenderers);
+                bl.transform.localPosition = new Vector3(side * 0.108f, 0.082f, 0.106f);
+                bl.transform.localScale = new Vector3(0.052f, 0.032f, 0.024f);
+
+                // Cute short plush thread whiskers (3 per side)
+                for (int w = 0; w < 3; w++)
+                {
+                    var wh = AddMeshPart($"PlushWhisk_{sName}_{w}", headPivot, _cylinderMesh, whiskerMat, parts.AllRenderers);
+                    float yOff = 0.074f - w * 0.012f;
+                    wh.transform.localPosition = new Vector3(side * 0.102f, yOff, 0.132f);
+                    wh.transform.localRotation = Quaternion.Euler(0f, side * -18f, side * (80f + w * 10f));
+                    wh.transform.localScale = new Vector3(0.005f, 0.072f, 0.005f);
+                }
+            }
+
+            // Stubby chubby front plush flippers hugging slightly forward!
+            var lFlip = new GameObject("PlushFlipperL").transform;
+            lFlip.SetParent(bodyPivot, false);
+            lFlip.localPosition = new Vector3(-0.145f, 0.02f, 0.035f);
+            lFlip.localRotation = Quaternion.Euler(14f, 38f, 44f);
+            var lFlipMesh = AddMeshPart("PlushFlipMeshL", lFlip, _frontFlipperMeshL, flipperPlushMat, parts.AllRenderers);
+            lFlipMesh.transform.localScale = new Vector3(0.42f, 0.55f, 0.55f);
+            parts.LeftFlipperPivot = lFlip;
+
+            var rFlip = new GameObject("PlushFlipperR").transform;
+            rFlip.SetParent(bodyPivot, false);
+            rFlip.localPosition = new Vector3(0.145f, 0.02f, 0.035f);
+            rFlip.localRotation = Quaternion.Euler(14f, -38f, -44f);
+            var rFlipMesh = AddMeshPart("PlushFlipMeshR", rFlip, _frontFlipperMeshR, flipperPlushMat, parts.AllRenderers);
+            rFlipMesh.transform.localScale = new Vector3(0.42f, 0.55f, 0.55f);
+            parts.RightFlipperPivot = rFlip;
+
+            // Cute sitting rear plush tail-flippers sticking forward at the bottom like a plushie!
+            var tailPivot = new GameObject("PlushTailPivot").transform;
+            tailPivot.SetParent(bodyPivot, false);
+            tailPivot.localPosition = new Vector3(0f, -0.12f, -0.10f);
+            parts.TailPivot = tailPivot;
+
+            var tailL = AddMeshPart("PlushHindL", bodyPivot, _sphereHiMesh, flipperPlushMat, parts.AllRenderers);
+            tailL.transform.localPosition = new Vector3(-0.085f, -0.132f, 0.095f);
+            tailL.transform.localRotation = Quaternion.Euler(10f, -24f, 0f);
+            tailL.transform.localScale = new Vector3(0.105f, 0.068f, 0.145f);
+
+            var tailR = AddMeshPart("PlushHindR", bodyPivot, _sphereHiMesh, flipperPlushMat, parts.AllRenderers);
+            tailR.transform.localPosition = new Vector3(0.085f, -0.132f, 0.095f);
+            tailR.transform.localRotation = Quaternion.Euler(10f, 24f, 0f);
+            tailR.transform.localScale = new Vector3(0.105f, 0.068f, 0.145f);
+
+            var rearStub = AddMeshPart("PlushRearTail", tailPivot, _sphereHiMesh, plushMat, parts.AllRenderers);
+            rearStub.transform.localScale = new Vector3(0.095f, 0.075f, 0.135f);
 
             return parts;
         }
@@ -1094,6 +1348,88 @@ namespace GrannyLegacySealMod
             return FinishMesh("CylinderMesh", verts, uvs, tris);
         }
 
+        // 3D 5-pointed spiky comic impact star facing +/-Z!
+        private static Mesh BuildComicStarMesh(int points, float outerR, float innerR, float depth)
+        {
+            int ringVerts = points * 2;
+            var verts = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var tris = new List<int>();
+
+            int frontCenter = 0;
+            verts.Add(new Vector3(0f, 0f, depth));
+            uvs.Add(new Vector2(0.5f, 0.5f));
+
+            int backCenter = 1;
+            verts.Add(new Vector3(0f, 0f, -depth));
+            uvs.Add(new Vector2(0.5f, 0.5f));
+
+            int ringStart = 2;
+            for (int i = 0; i < ringVerts; i++)
+            {
+                float ang = (i * Mathf.PI) / points;
+                float r = (i % 2 == 0) ? outerR : innerR;
+                float x = Mathf.Sin(ang) * r;
+                float y = Mathf.Cos(ang) * r;
+                verts.Add(new Vector3(x, y, 0f));
+                uvs.Add(new Vector2(0.5f + x, 0.5f + y));
+            }
+
+            for (int i = 0; i < ringVerts; i++)
+            {
+                int a = ringStart + i;
+                int b = ringStart + ((i + 1) % ringVerts);
+                // Front face (+Z normal in Unity left-handed coords: clockwise viewed from +Z -> frontCenter, b, a)
+                tris.Add(frontCenter); tris.Add(b); tris.Add(a);
+                // Back face (-Z normal)
+                tris.Add(backCenter); tris.Add(a); tris.Add(b);
+            }
+
+            return FinishMesh("ComicStarMesh", verts, uvs, tris);
+        }
+
+        // 3D Torus / Shockwave Ring in XY plane facing +Z!
+        private static Mesh BuildShockwaveRingMesh(int segs, float majorR, float minorR)
+        {
+            int tubeSegs = 10;
+            var verts = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var tris = new List<int>();
+
+            for (int i = 0; i <= segs; i++)
+            {
+                float u = (float)i / segs;
+                float theta = u * Mathf.PI * 2f;
+                float ct = Mathf.Cos(theta);
+                float st = Mathf.Sin(theta);
+                for (int j = 0; j <= tubeSegs; j++)
+                {
+                    float v = (float)j / tubeSegs;
+                    float phi = v * Mathf.PI * 2f;
+                    float cp = Mathf.Cos(phi);
+                    float sp = Mathf.Sin(phi);
+                    float r = majorR + minorR * cp;
+                    verts.Add(new Vector3(ct * r, st * r, sp * minorR));
+                    uvs.Add(new Vector2(u, v));
+                }
+            }
+
+            int stride = tubeSegs + 1;
+            for (int i = 0; i < segs; i++)
+            {
+                for (int j = 0; j < tubeSegs; j++)
+                {
+                    int a = i * stride + j;
+                    int b = (i + 1) * stride + j;
+                    int c = (i + 1) * stride + j + 1;
+                    int d = i * stride + j + 1;
+                    tris.Add(a); tris.Add(b); tris.Add(c);
+                    tris.Add(a); tris.Add(c); tris.Add(d);
+                }
+            }
+            return FinishMesh("ShockwaveRingMesh", verts, uvs, tris);
+        }
+
         private static Mesh FinishMesh(string name, List<Vector3> verts, List<Vector2> uvs, List<int> tris)
         {
             var m = new Mesh();
@@ -1191,6 +1527,40 @@ namespace GrannyLegacySealMod
                 }
             }
 
+            var tex = new Texture2D(W, H, TextureFormat.RGBA32, true);
+            tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.SetPixels32(new Il2CppStructArray<Color32>(pixels));
+            tex.Apply(true);
+            return tex;
+        }
+
+        // Snowy-cream soft harp-seal pup ("белёк") plush fleece texture with subtle quilted fluff!
+        private static Texture2D BuildPlushSealTexture()
+        {
+            const int W = 256, H = 256;
+            var pixels = new Color32[W * H];
+            for (int y = 0; y < H; y++)
+            {
+                float v = (float)y / H;
+                float shade = Mathf.Lerp(0.88f, 1.0f, Mathf.SmoothStep(0f, 0.35f, v));
+                for (int x = 0; x < W; x++)
+                {
+                    // Soft plush microfiber fuzz pattern
+                    int fx = x / 2;
+                    int fy = y / 2;
+                    float fuzz = (float)((((fx * 374761393 + fy * 668265263) ^ (fx * fy * 31)) & 255) / 255.0 - 0.5) * 0.055f;
+                    // Very subtle baby-seal grey-beige dorsal tint near back
+                    float u = (float)x / W;
+                    float frontness = Mathf.Cos(u * Mathf.PI * 2f) * 0.5f + 0.5f;
+                    float backTint = Mathf.Lerp(0.92f, 1.0f, frontness);
+
+                    float r = Mathf.Clamp01(0.96f * shade * backTint + fuzz);
+                    float g = Mathf.Clamp01(0.94f * shade * backTint + fuzz * 0.96f);
+                    float b = Mathf.Clamp01(0.90f * shade * backTint + fuzz * 0.92f);
+                    pixels[y * W + x] = (Color32)new Color(r, g, b, 1f);
+                }
+            }
             var tex = new Texture2D(W, H, TextureFormat.RGBA32, true);
             tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
             tex.wrapMode = TextureWrapMode.Repeat;

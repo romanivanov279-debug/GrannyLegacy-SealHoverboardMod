@@ -17,6 +17,9 @@ class Program
         GenerateHoverboardMount(Path.Combine(outDir, "hoverboard_mount.wav"));
         GenerateSealCrawlSlap(Path.Combine(outDir, "seal_crawl_slap.wav"));
         GenerateSealBark(Path.Combine(outDir, "seal_bark.wav"));
+        GenerateSealFlipperSlap(Path.Combine(outDir, "seal_flipper_slap.wav"));
+        GenerateSealKnockoutSlam(Path.Combine(outDir, "seal_knockout_slam.wav"));
+        GenerateSealPlushSqueak(Path.Combine(outDir, "seal_plush_squeak.wav"));
 
         Console.WriteLine("All audio assets generated in: " + outDir);
     }
@@ -439,6 +442,131 @@ class Program
         AddBark(0.30, 0.29, 275);
 
         NormalizeAndWriteMonoWav(path, mono, 0.90);
+    }
+
+    // Punchy wet heavy flipper cross-slap ("WHOOSH-THWACK!") for knockout combo hits 1 & 2!
+    static void GenerateSealFlipperSlap(string path)
+    {
+        double dur = 0.38;
+        int n = (int)(dur * SampleRate);
+        double[] mono = new double[n];
+        Random rng = new Random(9011);
+
+        double lp = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / SampleRate;
+            double rawNoise = rng.NextDouble() * 2.0 - 1.0;
+
+            // 1. Fast air whoosh right before impact (0.00..0.055s)
+            double whoosh = 0;
+            if (t < 0.065)
+            {
+                double wu = t / 0.065;
+                lp = lp * 0.85 + rawNoise * 0.15;
+                whoosh = (rawNoise - lp) * Math.Sin(Math.PI * wu) * 0.35;
+            }
+
+            // 2. Razor-sharp wet flipper SLAP crack at t = 0.055s!
+            double impact = 0;
+            if (t >= 0.052)
+            {
+                double dt = t - 0.052;
+                // Crisp high-mid slap crack
+                double crack = rawNoise * Math.Exp(-dt * 42.0) * 0.95;
+                // Wet resonant flipper resonance (~380->140 Hz)
+                double wetFreq = 145.0 + 260.0 * Math.Exp(-dt * 34.0);
+                double wetBody = Math.Sin(2.0 * Math.PI * wetFreq * dt) * Math.Exp(-dt * 26.0) * 0.85;
+                // Deep punchy thump (~110->48 Hz)
+                double subFreq = 48.0 + 75.0 * Math.Exp(-dt * 28.0);
+                double thump = Math.Sin(2.0 * Math.PI * subFreq * dt) * Math.Exp(-dt * 18.0) * 0.70;
+                impact = Math.Tanh((crack + wetBody + thump) * 1.45);
+            }
+
+            mono[i] = whoosh + impact;
+        }
+
+        NormalizeAndWriteMonoWav(path, mono, 0.95);
+    }
+
+    // Epic Double-Flipper Mega-Smack KO impact (heavy double-slap + sub-bass boom + dizzy knockout stars!)
+    static void GenerateSealKnockoutSlam(string path)
+    {
+        double dur = 1.15;
+        int n = (int)(dur * SampleRate);
+        double[] left = new double[n];
+        double[] right = new double[n];
+        Random rng = new Random(9022);
+
+        double phaseBoom = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / SampleRate;
+            double noiseL = rng.NextDouble() * 2.0 - 1.0;
+            double noiseR = rng.NextDouble() * 2.0 - 1.0;
+
+            // Stereo twin flipper clap (slight 14ms stereo spread for MASSIVE width!)
+            double clapL = noiseL * Math.Exp(-t * 32.0) * 1.05;
+            double dtR = Math.Max(0.0, t - 0.014);
+            double clapR = (t >= 0.014 ? noiseR * Math.Exp(-dtR * 32.0) * 1.05 : 0.0);
+
+            // Wet comic double-smack body + massive cinematic sub-bass KO drop
+            double boomFreq = 38.0 + 140.0 * Math.Exp(-t * 14.0);
+            phaseBoom += 2.0 * Math.PI * boomFreq / SampleRate;
+            double boom = Math.Sin(phaseBoom) * Math.Exp(-t * 4.5) * 1.15;
+            double punch = Math.Sin(2.0 * Math.PI * (220.0 * Math.Exp(-t * 22.0) + 90.0) * t) * Math.Exp(-t * 15.0) * 0.65;
+
+            // Brief comedic knockout dizzy ring / boxing-bell shimmer (0.06s..1.10s)
+            double ring = 0;
+            if (t > 0.05)
+            {
+                double rt = t - 0.05;
+                double wob = 1.0 + 0.025 * Math.Sin(2.0 * Math.PI * 11.0 * rt);
+                double env = Math.Min(1.0, rt / 0.02) * Math.Exp(-rt * 2.8) * 0.28;
+                ring = (Math.Sin(2.0 * Math.PI * 988.0 * wob * rt) * 0.6
+                      + Math.Sin(2.0 * Math.PI * 1480.0 * wob * rt) * 0.35
+                      + Math.Sin(2.0 * Math.PI * 2217.0 * rt) * 0.2) * env;
+            }
+
+            left[i] = Math.Tanh((clapL + boom + punch) * 1.35) + ring * (0.8 + 0.2 * Math.Sin(2.0 * Math.PI * 6.0 * t));
+            right[i] = Math.Tanh((clapR + boom + punch) * 1.35) + ring * (0.8 - 0.2 * Math.Sin(2.0 * Math.PI * 6.0 * t));
+        }
+
+        NormalizeAndWriteStereoWav(path, left, right, 0.96);
+    }
+
+    // Adorable squeaky baby-seal plush toy sound ("Squeak-Arf!") when picking up the Plush Baby Seal!
+    static void GenerateSealPlushSqueak(string path)
+    {
+        double dur = 0.44;
+        int n = (int)(dur * SampleRate);
+        double[] mono = new double[n];
+        Random rng = new Random(9033);
+
+        void AddSqueak(double startSec, double durS, double fStart, double fPeak, double fEnd)
+        {
+            int s0 = (int)(startSec * SampleRate);
+            int len = (int)(durS * SampleRate);
+            double phase = 0;
+            for (int i = 0; i < len && s0 + i < n; i++)
+            {
+                double t = (double)i / SampleRate;
+                double u = t / durS;
+                double f = u < 0.45
+                    ? fStart + (fPeak - fStart) * Math.Sin((u / 0.45) * Math.PI * 0.5)
+                    : fPeak + (fEnd - fPeak) * ((u - 0.45) / 0.55);
+                phase += 2.0 * Math.PI * f / SampleRate;
+                double env = Math.Min(1.0, t / 0.012) * Math.Sin(Math.PI * Math.Pow(u, 0.85));
+                double tone = 0.65 * Math.Sin(phase) + 0.25 * Math.Sin(2 * phase) + 0.12 * Math.Sin(3 * phase);
+                double breath = (rng.NextDouble() * 2.0 - 1.0) * 0.06;
+                mono[s0 + i] += (tone + breath) * env * 0.85;
+            }
+        }
+        // Cute double plushie squeak ("Pee-eep!")
+        AddSqueak(0.00, 0.17, 780, 1480, 1020);
+        AddSqueak(0.19, 0.22, 920, 1740, 1180);
+
+        NormalizeAndWriteMonoWav(path, mono, 0.88);
     }
 
     static void NormalizeAndWriteMonoWav(string path, double[] samples, double targetPeak)
