@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
@@ -61,7 +62,7 @@ namespace GrannyLegacySealMod
     {
         public const string PluginGuid = "com.antigravity.grannylegacy.sealmod";
         public const string PluginName = "Granny Legacy Seal Hoverboard Mod";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         internal static new ManualLogSource Log;
         internal static string PluginDir;
@@ -75,7 +76,7 @@ namespace GrannyLegacySealMod
             Log.LogInfo("=========================================================");
             Log.LogInfo($"  {PluginName} v{PluginVersion} LOADING!");
             Log.LogInfo($"  Plugin directory: {PluginDir}");
-            Log.LogInfo("  Hotkeys: [F8] Demo Hoverboard Throw | [F9] Music Volume");
+            Log.LogInfo("  Hotkeys: [F8] Demo Hoverboard Throw | [F9] Music Volume | [F11 / Alt+Enter] Fullscreen");
             Log.LogInfo("=========================================================");
 
             ClassInjector.RegisterTypeInIl2Cpp<SealHoverboardRig>();
@@ -96,10 +97,85 @@ namespace GrannyLegacySealMod
     {
         public SealSceneWatcher(IntPtr ptr) : base(ptr) { }
 
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
         private float _scanTimer = 0.5f;
+        private bool _f11WasDown;
+        private bool _altEnterWasDown;
+        private bool _userChoseWindowed;
+        private float _enforceFullscreenTimer = 2.5f;
+
+        private static void EnterNativeFullscreen()
+        {
+            int w = 0, h = 0;
+            try
+            {
+                if (Display.main != null && Display.main.systemWidth > 0 && Display.main.systemHeight > 0)
+                {
+                    w = Display.main.systemWidth;
+                    h = Display.main.systemHeight;
+                }
+            }
+            catch { }
+            if (w <= 0 || h <= 0)
+            {
+                var res = Screen.currentResolution;
+                w = res.width > 0 ? res.width : 1920;
+                h = res.height > 0 ? res.height : 1080;
+            }
+            Screen.SetResolution(w, h, FullScreenMode.FullScreenWindow);
+            Screen.fullScreen = true;
+            Plugin.Log.LogInfo($"[SealMod] Entered native fullscreen ({w}x{h})!");
+        }
 
         public void Update()
         {
+            // Enforce native fullscreen during startup unless launched with -screen-fullscreen 0 or user toggled windowed
+            if (_enforceFullscreenTimer > 0f && !_userChoseWindowed)
+            {
+                _enforceFullscreenTimer -= Time.unscaledDeltaTime;
+                try
+                {
+                    string cmd = Environment.CommandLine ?? "";
+                    if (!cmd.Contains("-screen-fullscreen 0") && !Screen.fullScreen)
+                    {
+                        EnterNativeFullscreen();
+                    }
+                }
+                catch { }
+            }
+
+            // F11 or Alt+Enter toggles Fullscreen <-> Windowed anytime!
+            bool f11Now = (GetAsyncKeyState(0x7A) & 0x8000) != 0;
+            bool altNow = (GetAsyncKeyState(0x12) & 0x8000) != 0;
+            bool enterNow = (GetAsyncKeyState(0x0D) & 0x8000) != 0;
+            bool altEnterNow = altNow && enterNow;
+
+            bool toggleFullscreen = (f11Now && !_f11WasDown) || (altEnterNow && !_altEnterWasDown);
+            _f11WasDown = f11Now;
+            _altEnterWasDown = altEnterNow;
+
+            if (toggleFullscreen)
+            {
+                try
+                {
+                    if (Screen.fullScreen)
+                    {
+                        _userChoseWindowed = true;
+                        Screen.SetResolution(1280, 720, FullScreenMode.Windowed);
+                        Screen.fullScreen = false;
+                        Plugin.Log.LogInfo("[SealMod] Switched to windowed mode (1280x720)");
+                    }
+                    else
+                    {
+                        _userChoseWindowed = false;
+                        EnterNativeFullscreen();
+                    }
+                }
+                catch { }
+            }
+
             _scanTimer -= Time.unscaledDeltaTime;
             if (_scanTimer > 0f) return;
             _scanTimer = 1.0f;

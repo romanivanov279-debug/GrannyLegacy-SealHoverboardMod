@@ -16,15 +16,15 @@ namespace GrannyLegacySealMod
 
     /// <summary>
     /// Attached to AI_Granny (and decorative menu/ragdoll Granny instances).
-    /// Replaces Granny's visuals with a chubby 3D seal riding a neon hoverboard,
-    /// plays hilarious chase music when spotting the player, and throws the hoverboard
-    /// ahead of stairs before belly-crawling up or down and remounting!
+    /// Features lifelike seal animation: realistic eyelid blinking, eye saccades, breathing,
+    /// spring-damper belly jiggle physics, sniffing nose & twitching whiskers, belly-slapping idle fidgets,
+    /// 168 BPM chase head-bob with wagging tongue, dual-gyro hoverboard steering,
+    /// hilarious chase music, and full stairs hoverboard throw + belly-crawl + remount!
     /// </summary>
     public class SealHoverboardRig : MonoBehaviour
     {
         public SealHoverboardRig(IntPtr ptr) : base(ptr) { }
 
-        // Non-serialized runtime fields (managed C# side on Il2Cpp-registered MonoBehaviour)
         private AI_Granny _ai;
         private NavMeshAgent _agent;
         private SealVisualParts _parts;
@@ -32,20 +32,50 @@ namespace GrannyLegacySealMod
         private bool _isRagdollStyle;
         private bool _initialized;
 
-        // Hidden original Granny renderers (periodically re-enforced so skin scripts don't re-show Granny)
         private readonly HashSet<int> _ourRendererIds = new HashSet<int>();
         private float _hideScanTimer;
         private float _floorLocalY;
         private float _modelScale = 1.0f;
 
-        // Movement tracking
+        // Movement & inertia tracking
         private Vector3 _prevPos;
         private float _prevYaw;
         private Vector3 _smoothVel;
-        private float _wheelAngle;
+        private float _prevForwardSpeed;
+        private float _smoothYawRate;
+        private float _wheelAngleL;
+        private float _wheelAngleR;
         private float _ridePhase;
         private float _attackAnimTimer;
         private float _barkMouthTimer;
+
+        // ===== LIFELIKE ANIMATION STATE =====
+        // 1. Realistic Eyelid Blinking (single & occasional double-blink!)
+        private float _nextBlinkTimer = 2.4f;
+        private float _blinkProgress = -1f; // -1 = not blinking, 0..1 = blink cycle
+        private int _blinksRemaining;
+
+        // 2. Breathing & Spring-Damper Belly Jiggle Physics!
+        private float _breathPhase;
+        private float _bellyJigglePos;
+        private float _bellyJiggleVel;
+
+        // 3. Cute Sniffing & Whisker Twitching!
+        private float _nextSniffTimer = 2.0f;
+        private float _sniffTimeLeft;
+
+        // 4. Eye Saccades (living eyes glancing around!)
+        private float _nextSaccadeTimer = 1.2f;
+        private Vector2 _eyeTargetOffset;
+        private Vector2 _eyeCurrentOffset;
+
+        // 5. Adorable Idle Fidgets: Curious Head Tilt & Viral Seal Belly-Slapping!
+        private float _nextFidgetTimer = 2.1f;
+        private float _bellySlapTimer;
+        private float _lastBellySlapPulse;
+        private float _headTiltTimer;
+        private float _headTiltTargetDeg;
+        private float _currentHeadTiltDeg;
 
         // Stairs + Hoverboard Throw State Machine
         private SealMoveState _state = SealMoveState.Riding;
@@ -56,7 +86,7 @@ namespace GrannyLegacySealMod
         private bool _crawlingUp;
         private float _crawlPhase;
         private float _lastSlapHalfCycle;
-        private float _crawlBlend; // 0 = standing on hoverboard, 1 = lying flat on belly crawling
+        private float _crawlBlend;
 
         // Thrown hoverboard trajectory
         private bool _boardLaunched;
@@ -83,9 +113,9 @@ namespace GrannyLegacySealMod
         private float _chaseVolume;
         private float _barkCooldown;
         private static float _musicVolumeMultiplier = 0.85f;
-        private static int _musicVolumeMode = 1; // 0=60%, 1=85%, 2=120%
+        private static int _musicVolumeMode = 1;
 
-        // Reliable hotkeys via user32 (works regardless of Old vs New Unity Input System!)
+        // Reliable Windows hotkeys via user32 (F8 = demo throw, F9 = music volume, F11 = fullscreen toggle)
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
         private bool _f8WasDown;
@@ -108,21 +138,17 @@ namespace GrannyLegacySealMod
 
             SealAudioBank.EnsureLoaded(Plugin.PluginDir);
 
-            // Compute exact floor offset & parent scale compensation before hiding Granny's meshes
             MeasureOriginalBounds(out float localMinY, out Vector3 invScale, out float origHeight);
             _floorLocalY = localMinY;
-            // Match Granny's real world height (in Granny Legacy Granny is ~5.6 units tall!)
             _modelScale = origHeight > 0.5f ? Mathf.Clamp((origHeight * 0.80f) / 1.68f, 1.05f, 2.75f) : 2.35f;
 
             string suffix = decorativeOnly ? (ragdollStyle ? "Ragdoll" : "Menu") : "Live";
             _parts = SealModelBuilder.BuildSealAndHoverboard(gameObject, suffix);
 
-            // Apply scale compensation + Granny-matched world scale!
             _parts.SealRoot.transform.localPosition = new Vector3(0f, _floorLocalY, 0f);
             _parts.SealRoot.transform.localScale = invScale * _modelScale;
             _parts.HoverboardRoot.transform.localScale = Vector3.one * _modelScale;
 
-            // Track our own renderer IDs so we never accidentally hide our seal!
             foreach (var r in _parts.AllSealRenderers) if (r != null) _ourRendererIds.Add(r.GetInstanceID());
             foreach (var r in _parts.AllBoardRenderers) if (r != null) _ourRendererIds.Add(r.GetInstanceID());
 
@@ -130,12 +156,14 @@ namespace GrannyLegacySealMod
 
             if (_isRagdollStyle)
             {
-                // Knocked-out seal tipped onto its side + hoverboard tossed next to it!
                 _parts.BodyPivot.localPosition = new Vector3(0f, 0.35f, 0f);
                 _parts.BodyPivot.localRotation = Quaternion.Euler(82f, 25f, 18f);
+                // Close eyes when knocked out!
+                if (_parts.EyelidLeftPivot != null) _parts.EyelidLeftPivot.localRotation = Quaternion.Euler(58f, 0f, 0f);
+                if (_parts.EyelidRightPivot != null) _parts.EyelidRightPivot.localRotation = Quaternion.Euler(58f, 0f, 0f);
                 _parts.HoverboardRoot.transform.position = transform.position + transform.right * (0.95f * _modelScale) + Vector3.up * 0.05f;
                 _parts.HoverboardRoot.transform.rotation = Quaternion.Euler(14f, transform.eulerAngles.y + 52f, 175f);
-                if (_parts.HoverLight != null) _parts.HoverLight.intensity = 0.4f;
+                if (_parts.HoverLight != null) _parts.HoverLight.intensity = 0.3f;
                 return;
             }
 
@@ -146,7 +174,7 @@ namespace GrannyLegacySealMod
 
             _prevPos = transform.position;
             _prevYaw = transform.eulerAngles.y;
-            SnapHoverboardUnderSeal(0f, 0f);
+            SnapHoverboardUnderSeal(0f, 0f, 0f);
 
             Plugin.Log.LogInfo($"[SealHoverboardRig] Initialized ({suffix}) on '{gameObject.name}'! origHeight={origHeight:F2}, modelScale={_modelScale:F2}, floorLocalY={_floorLocalY:F3}");
         }
@@ -189,18 +217,16 @@ namespace GrannyLegacySealMod
 
         private void SetupAudioSources()
         {
-            // 1. 2D Hilarious Chase Music Source (attached to SealRoot, 2D so it blasts cleanly everywhere during chase!)
             var musicGo = new GameObject("SealChaseMusicSource");
             musicGo.transform.SetParent(_parts.SealRoot.transform, false);
             _chaseMusicSource = musicGo.AddComponent<AudioSource>();
             _chaseMusicSource.clip = SealAudioBank.ChaseMusic;
             _chaseMusicSource.loop = true;
             _chaseMusicSource.playOnAwake = false;
-            _chaseMusicSource.spatialBlend = 0f; // Pure 2D hilarious chase music!
+            _chaseMusicSource.spatialBlend = 0f;
             _chaseMusicSource.priority = 0;
             _chaseMusicSource.volume = 0f;
 
-            // 2. 3D Hoverboard Electric Motor Hum (spatial 3D on the hoverboard itself, scaled to Granny world units!)
             _hoverHumSource = _parts.HoverboardRoot.AddComponent<AudioSource>();
             _hoverHumSource.clip = SealAudioBank.HoverboardHum;
             _hoverHumSource.loop = true;
@@ -211,7 +237,6 @@ namespace GrannyLegacySealMod
             _hoverHumSource.rolloffMode = AudioRolloffMode.Linear;
             _hoverHumSource.volume = 0f;
 
-            // 3. 3D Seal SFX (barks, belly-slaps)
             var sfxGo = new GameObject("SealSfxSource");
             sfxGo.transform.SetParent(_parts.SealRoot.transform, false);
             _sfxSource = sfxGo.AddComponent<AudioSource>();
@@ -221,7 +246,6 @@ namespace GrannyLegacySealMod
             _sfxSource.maxDistance = 28f * _modelScale;
             _sfxSource.volume = 0.95f;
 
-            // 4. 3D Hoverboard SFX (throw whoosh, landing clatter, mount beep-beep!)
             var bSfxGo = new GameObject("HoverboardSfxSource");
             bSfxGo.transform.SetParent(_parts.HoverboardRoot.transform, false);
             _boardSfxSource = bSfxGo.AddComponent<AudioSource>();
@@ -268,7 +292,7 @@ namespace GrannyLegacySealMod
             _boardLanded = false;
             _boardReturning = false;
             _prevPos = transform.position;
-            SnapHoverboardUnderSeal(0f, 0f);
+            SnapHoverboardUnderSeal(0f, 0f, 0f);
             HideOriginalGrannyRenderers();
         }
 
@@ -286,12 +310,18 @@ namespace GrannyLegacySealMod
 
         private void PlayBark()
         {
-            _barkMouthTimer = 0.55f;
+            _barkMouthTimer = 0.58f;
+            AddBellyJiggleImpulse(1.4f);
             if (_sfxSource != null && SealAudioBank.SealBark != null)
             {
                 _sfxSource.pitch = UnityEngine.Random.Range(0.92f, 1.12f);
                 _sfxSource.PlayOneShot(SealAudioBank.SealBark, 1.0f);
             }
+        }
+
+        private void AddBellyJiggleImpulse(float impulse)
+        {
+            _bellyJiggleVel = Mathf.Clamp(_bellyJiggleVel + impulse, -4.5f, 4.5f);
         }
 
         public void Update()
@@ -300,7 +330,6 @@ namespace GrannyLegacySealMod
             float dt = Time.deltaTime;
             if (dt <= 0.00001f) return;
 
-            // Keep original Granny meshes hidden even if skin/weapon scripts toggle them!
             _hideScanTimer -= dt;
             if (_hideScanTimer <= 0f)
             {
@@ -316,7 +345,6 @@ namespace GrannyLegacySealMod
                 return;
             }
 
-            // Keep hoverboard active state synced with Granny active state
             bool grannyVisible = gameObject.activeInHierarchy;
             if (_parts.HoverboardRoot != null && _parts.HoverboardRoot.activeSelf != grannyVisible)
                 _parts.HoverboardRoot.SetActive(grannyVisible);
@@ -327,7 +355,7 @@ namespace GrannyLegacySealMod
                 Plugin.Log.LogInfo($"[SealMod] First Live Update tick! pos={transform.position}, hasAgent={_agent != null}, agentSpeed={(_agent != null ? _agent.speed : 0f):F2}");
             }
 
-            // Handle hotkeys reliably via GetAsyncKeyState (0x77 = F8, 0x78 = F9):
+            // Hotkeys: F8 = demo hoverboard throw, F9 = chase music volume
             bool f8Now = (GetAsyncKeyState(0x77) & 0x8000) != 0;
             bool f9Now = (GetAsyncKeyState(0x78) & 0x8000) != 0;
             bool f8Down = f8Now && !_f8WasDown;
@@ -350,7 +378,7 @@ namespace GrannyLegacySealMod
                 Plugin.Log.LogInfo($"[SealMod] F9 pressed -> Chase music volume = {(int)(_musicVolumeMultiplier * 100)}%");
             }
 
-            // Compute actual world velocity & turning rate
+            // Compute actual world velocity, acceleration & turning rate
             Vector3 curPos = transform.position;
             float frameDist = Vector3.Distance(curPos, _prevPos);
             if (!_loggedFirstPatrolMove && frameDist < 5f * _modelScale)
@@ -363,11 +391,12 @@ namespace GrannyLegacySealMod
                 }
             }
             Vector3 rawVel = (curPos - _prevPos) / dt;
-            if (rawVel.sqrMagnitude > 2500f * _modelScale) rawVel = Vector3.zero; // Teleport guard!
+            if (rawVel.sqrMagnitude > 2500f * _modelScale) rawVel = Vector3.zero;
             _smoothVel = Vector3.Lerp(_smoothVel, rawVel, Mathf.Clamp01(dt * 12f));
 
             float curYaw = transform.eulerAngles.y;
             float yawRate = Mathf.DeltaAngle(_prevYaw, curYaw) / dt;
+            _smoothYawRate = Mathf.Lerp(_smoothYawRate, yawRate, Mathf.Clamp01(dt * 10f));
             _prevPos = curPos;
             _prevYaw = curYaw;
 
@@ -375,32 +404,38 @@ namespace GrannyLegacySealMod
             float horizSpeed = horizVel.magnitude;
             float forwardSpeed = Vector3.Dot(horizVel, transform.forward);
 
-            // Update chase detection, funny music, and bark!
-            UpdateChaseAndMusic(dt);
+            // Acceleration impulse into belly jiggle!
+            float accel = (forwardSpeed - _prevForwardSpeed) / dt;
+            _prevForwardSpeed = forwardSpeed;
+            if (Mathf.Abs(accel) > 6f)
+                AddBellyJiggleImpulse(Mathf.Clamp(-accel * 0.04f, -0.8f, 0.8f));
 
-            // Update hoverboard neon lights (cool cyan patrol -> CRAZY RGB PARTY CHASE!)
+            UpdateChaseAndMusic(dt);
             UpdateHoverboardLights(dt);
 
-            // Timers
             if (_stairCooldown > 0f) _stairCooldown -= dt;
             if (_barkCooldown > 0f) _barkCooldown -= dt;
             if (_barkMouthTimer > 0f) _barkMouthTimer -= dt;
             if (_attackAnimTimer > 0f) _attackAnimTimer -= dt;
 
-            // Check if Granny is disabled / tranquilized / frozen / caught player
             bool caught = _ai != null && _ai.CaughtPlayer;
-            bool disabled = _ai != null && (_ai.IsDying || _ai.Frozen || _ai.Tranquilized);
+            bool disabled = _ai != null && (_ai.IsDying || !gameObject.activeInHierarchy);
             if (caught && _attackAnimTimer <= 0f)
             {
                 _attackAnimTimer = 1.4f;
                 PlayBark();
             }
 
-            // State Machine Update!
+            // Update organic life layers (breathing, belly jiggle, blinking, sniffing, idle fidgets!)
+            UpdateBreathingAndBellyJiggle(dt, horizSpeed);
+            UpdateBlinkingAndEyeSaccades(dt, caught);
+            UpdateSniffAndWhiskers(dt, horizSpeed);
+            UpdateIdleFidgets(dt, horizSpeed < 0.35f && _state == SealMoveState.Riding && !IsChasingActive && !caught);
+
             switch (_state)
             {
                 case SealMoveState.Riding:
-                    UpdateRidingState(dt, horizSpeed, forwardSpeed, yawRate, disabled, caught);
+                    UpdateRidingState(dt, horizSpeed, forwardSpeed, _smoothYawRate, disabled, caught);
                     break;
                 case SealMoveState.ThrowingHoverboard:
                     UpdateThrowingState(dt);
@@ -413,37 +448,314 @@ namespace GrannyLegacySealMod
                     break;
             }
 
-            // Update thrown/returning hoverboard physics if detached from seal
             if (_state != SealMoveState.Riding)
             {
                 UpdateDetachedHoverboard(dt);
             }
 
-            // Update expressive seal head tracking, eyebrows, and mouth!
-            UpdateHeadAndExpressions(dt, caught);
-
-            // Update 3D hoverboard hum sound
+            UpdateHeadAndExpressions(dt, caught, horizSpeed);
             UpdateHoverboardHum(dt, horizSpeed, disabled);
         }
 
+        // ===================== ORGANIC LIFE SYSTEMS =====================
+
+        private void UpdateBreathingAndBellyJiggle(float dt, float horizSpeed)
+        {
+            float breathFreq = IsChasingActive ? 4.2f : (1.7f + Mathf.Clamp01(horizSpeed / 5f) * 1.2f);
+            _breathPhase += dt * breathFreq;
+            float breath = Mathf.Sin(_breathPhase);
+
+            // Spring-damper soft belly jiggle simulation!
+            const float springK = 145f;
+            const float damping = 10.5f;
+            float force = -springK * _bellyJigglePos - damping * _bellyJiggleVel;
+            _bellyJiggleVel += force * dt;
+            _bellyJigglePos += _bellyJiggleVel * dt;
+            _bellyJigglePos = Mathf.Clamp(_bellyJigglePos, -0.22f, 0.22f);
+
+            if (_parts.BellyJigglePivot != null)
+            {
+                float bScale = 1f + breath * 0.042f + _bellyJigglePos * 0.48f;
+                float bScaleY = 1f - _bellyJigglePos * 0.35f + breath * 0.025f;
+                _parts.BellyJigglePivot.localScale = new Vector3(bScale, bScaleY, bScale);
+                _parts.BellyJigglePivot.localPosition = new Vector3(0f, -0.09f + _bellyJigglePos * 0.08f, 0.225f + breath * 0.012f);
+            }
+        }
+
+        private void UpdateBlinkingAndEyeSaccades(float dt, bool caught)
+        {
+            // Eyelid blinking timer
+            if (_blinkProgress >= 0f)
+            {
+                _blinkProgress += dt * 6.8f; // Natural ~0.15s crisp blink!
+                if (_blinkProgress >= 1f)
+                {
+                    if (_blinksRemaining > 0)
+                    {
+                        _blinksRemaining--;
+                        _blinkProgress = 0f; // Cute double-blink!
+                    }
+                    else
+                    {
+                        _blinkProgress = -1f;
+                        _nextBlinkTimer = UnityEngine.Random.Range(2.1f, 4.8f);
+                    }
+                }
+            }
+            else
+            {
+                _nextBlinkTimer -= dt;
+                if (_nextBlinkTimer <= 0f)
+                {
+                    _blinkProgress = 0f;
+                    _blinksRemaining = UnityEngine.Random.value < 0.28f ? 1 : 0;
+                }
+            }
+
+            // Compute eyelid angle: -82 = wide open, -44 = intense chase squint, +58 = cleanly closed blink!
+            float baseOpenDeg = caught ? -86f : (IsChasingActive ? -44f : -80f);
+            float lidDeg = baseOpenDeg;
+            if (_blinkProgress >= 0f)
+            {
+                float closedT = Mathf.Sin(_blinkProgress * Mathf.PI);
+                lidDeg = Mathf.Lerp(baseOpenDeg, 58f, closedT);
+            }
+            if (_parts.EyelidLeftPivot != null) _parts.EyelidLeftPivot.localRotation = Quaternion.Euler(lidDeg, 0f, 0f);
+            if (_parts.EyelidRightPivot != null) _parts.EyelidRightPivot.localRotation = Quaternion.Euler(lidDeg, 0f, 0f);
+
+            // Living eyeball saccades (micro eye movements looking left/right/up/down!)
+            _nextSaccadeTimer -= dt;
+            if (_nextSaccadeTimer <= 0f)
+            {
+                _nextSaccadeTimer = IsChasingActive ? UnityEngine.Random.Range(0.5f, 1.4f) : UnityEngine.Random.Range(1.1f, 2.8f);
+                if (IsChasingActive || caught)
+                {
+                    // Laser-focused on player with tiny micro-darts
+                    _eyeTargetOffset = new Vector2(UnityEngine.Random.Range(-5f, 5f), UnityEngine.Random.Range(-4f, 4f));
+                }
+                else
+                {
+                    // Curious seal glancing around!
+                    _eyeTargetOffset = new Vector2(UnityEngine.Random.Range(-15f, 15f), UnityEngine.Random.Range(-8f, 10f));
+                }
+            }
+            _eyeCurrentOffset = Vector2.Lerp(_eyeCurrentOffset, _eyeTargetOffset, Mathf.Clamp01(dt * 16f));
+            Quaternion eyeRot = Quaternion.Euler(-_eyeCurrentOffset.y, _eyeCurrentOffset.x, 0f);
+            if (_parts.EyeLeftPivot != null) _parts.EyeLeftPivot.localRotation = eyeRot;
+            if (_parts.EyeRightPivot != null) _parts.EyeRightPivot.localRotation = eyeRot;
+        }
+
+        private void UpdateSniffAndWhiskers(float dt, float horizSpeed)
+        {
+            if (_sniffTimeLeft > 0f)
+            {
+                _sniffTimeLeft -= dt;
+            }
+            else
+            {
+                _nextSniffTimer -= dt;
+                if (_nextSniffTimer <= 0f)
+                {
+                    _sniffTimeLeft = UnityEngine.Random.Range(0.45f, 0.85f);
+                    _nextSniffTimer = UnityEngine.Random.Range(2.4f, 5.5f);
+                }
+            }
+
+            float sniffPulse = _sniffTimeLeft > 0f ? Mathf.Abs(Mathf.Sin(_sniffTimeLeft * 26f)) : 0f;
+            float windFactor = Mathf.Clamp01(horizSpeed / 6f);
+            float windFlutter = windFactor * Mathf.Sin(Time.time * 34f) * 8f;
+
+            if (_parts.NosePivot != null)
+            {
+                _parts.NosePivot.localPosition = new Vector3(0f, 0.104f + sniffPulse * 0.012f, 0.308f + sniffPulse * 0.008f);
+                _parts.NosePivot.localRotation = Quaternion.Euler(-sniffPulse * 14f, 0f, 0f);
+            }
+            if (_parts.MuzzleLeft != null && _parts.MuzzleRight != null)
+            {
+                float ms = 1f + sniffPulse * 0.07f;
+                _parts.MuzzleLeft.localScale = new Vector3(ms, ms, ms);
+                _parts.MuzzleRight.localScale = new Vector3(ms, ms, ms);
+            }
+            if (_parts.WhiskersLeftPivot != null && _parts.WhiskersRightPivot != null)
+            {
+                float twitch = sniffPulse * 14f + Mathf.Sin(Time.time * 4.5f) * 2.5f;
+                float sweepBack = windFactor * 22f;
+                _parts.WhiskersLeftPivot.localRotation = Quaternion.Euler(twitch, sweepBack + windFlutter, twitch * 0.6f);
+                _parts.WhiskersRightPivot.localRotation = Quaternion.Euler(twitch, -sweepBack - windFlutter, -twitch * 0.6f);
+            }
+        }
+
+        private void UpdateIdleFidgets(float dt, bool allowIdleFidgets)
+        {
+            if (!allowIdleFidgets)
+            {
+                _bellySlapTimer = 0f;
+                _headTiltTimer = 0f;
+                _currentHeadTiltDeg = Mathf.Lerp(_currentHeadTiltDeg, 0f, dt * 8f);
+                return;
+            }
+
+            if (_bellySlapTimer > 0f)
+            {
+                _bellySlapTimer -= dt;
+                float slapPulse = Mathf.Floor((_bellySlapTimer) * 5.2f);
+                if (slapPulse != _lastBellySlapPulse)
+                {
+                    _lastBellySlapPulse = slapPulse;
+                    AddBellyJiggleImpulse(1.55f); // Chubby belly jiggles on every slap!
+                }
+            }
+            if (_headTiltTimer > 0f)
+            {
+                _headTiltTimer -= dt;
+                _currentHeadTiltDeg = Mathf.Lerp(_currentHeadTiltDeg, _headTiltTargetDeg, dt * 5f);
+            }
+            else
+            {
+                _currentHeadTiltDeg = Mathf.Lerp(_currentHeadTiltDeg, 0f, dt * 4f);
+            }
+
+            _nextFidgetTimer -= dt;
+            if (_nextFidgetTimer <= 0f && _bellySlapTimer <= 0f)
+            {
+                if (UnityEngine.Random.value < 0.55f)
+                {
+                    // Viral happy seal belly-slap fidget!
+                    _bellySlapTimer = 1.15f;
+                    _lastBellySlapPulse = -1f;
+                    _nextFidgetTimer = UnityEngine.Random.Range(4.8f, 8.5f);
+                }
+                else
+                {
+                    // Adorable curious head tilt!
+                    _headTiltTimer = UnityEngine.Random.Range(1.8f, 3.2f);
+                    _headTiltTargetDeg = (UnityEngine.Random.value > 0.5f ? 1f : -1f) * UnityEngine.Random.Range(14f, 23f);
+                    _nextFidgetTimer = UnityEngine.Random.Range(3.2f, 6.0f);
+                }
+            }
+        }
+
+        // ===================== LIVELY MAIN MENU SEAL =====================
         private void UpdateMenuDecorative(float dt)
         {
             float t = Time.time;
-            // Cute idle hoverboard balancing in Main Menu!
-            float sway = Mathf.Sin(t * 2.1f) * 5.5f;
-            float bob = Mathf.Sin(t * 4.2f) * 0.015f;
-            _parts.BodyPivot.localPosition = new Vector3(0f, 0.25f + bob, 0f);
-            _parts.BodyPivot.localRotation = Quaternion.Euler(4f + Mathf.Sin(t * 1.4f) * 3f, 0f, sway);
-            _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(0f, 0f, -14f + Mathf.Sin(t * 2.1f) * 14f);
-            _parts.RightFlipperPivot.localRotation = Quaternion.Euler(0f, 0f, 14f - Mathf.Sin(t * 2.1f) * 14f);
-            _parts.HeadPivot.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.3f) * 5f, Mathf.Sin(t * 0.9f) * 18f, sway * 0.5f);
+            UpdateBreathingAndBellyJiggle(dt, 0f);
+            UpdateBlinkingAndEyeSaccades(dt, false);
+            UpdateSniffAndWhiskers(dt, 0f);
+            UpdateIdleFidgets(dt, true);
 
-            // Slow wheel idle rock + hoverboard glow
-            SnapHoverboardUnderSeal(Mathf.Sin(t * 1.4f) * 3f, sway * 0.35f);
-            _wheelAngle += Mathf.Sin(t * 1.4f) * 45f * dt;
-            if (_parts.WheelLeft != null) _parts.WheelLeft.localRotation = Quaternion.Euler(_wheelAngle, 0f, 0f);
-            if (_parts.WheelRight != null) _parts.WheelRight.localRotation = Quaternion.Euler(_wheelAngle, 0f, 0f);
+            // Living, playful balance on the hoverboard in the main menu!
+            float sway = Mathf.Sin(t * 1.9f) * 5.2f + Mathf.Sin(t * 0.73f) * 2.5f;
+            float pitchRock = Mathf.Sin(t * 1.3f) * 3.8f;
+            float breath = Mathf.Sin(_breathPhase);
+
+            _parts.BodyPivot.localPosition = new Vector3(0f, 0.25f + Mathf.Abs(Mathf.Sin(t * 1.9f)) * 0.014f, 0f);
+            _parts.BodyPivot.localRotation = Quaternion.Euler(3f + pitchRock, 0f, sway);
+
+            // Flexible upper chest counter-balances & breathes!
+            if (_parts.UpperBodyPivot != null)
+            {
+                _parts.UpperBodyPivot.localRotation = Quaternion.Euler(breath * 2.8f - pitchRock * 0.35f, Mathf.Sin(t * 0.85f) * 8f, -sway * 0.45f);
+                _parts.UpperBodyPivot.localScale = new Vector3(1f + breath * 0.024f, 1f + breath * 0.015f, 1f + breath * 0.028f);
+            }
+
+            // Natural relaxed flippers along the chubby belly OR doing viral belly-slaps!
+            ApplyNaturalFlippers(dt, 0f, 0f, sway, false);
+
+            // Curious living head looking slightly toward camera with adorable head tilts!
+            if (_parts.NeckPivot != null)
+                _parts.NeckPivot.localRotation = Quaternion.Euler(Mathf.Sin(t * 1.1f) * 4f, Mathf.Sin(t * 0.65f) * 14f, _currentHeadTiltDeg);
+            if (_parts.HeadPivot != null)
+                _parts.HeadPivot.localRotation = Quaternion.Euler(-2f + breath * 2.2f, Mathf.Sin(t * 1.25f) * 6f, sway * 0.3f);
+
+            // Subtle expressive brows nestled inside head silhouette during menu idle
+            if (_parts.BrowLeft != null && _parts.BrowRight != null)
+            {
+                float bAng = _headTiltTimer > 0f ? -10f : -5f;
+                float bY = _headTiltTimer > 0f ? 0.214f : 0.208f;
+                _parts.BrowLeft.localRotation = Quaternion.Slerp(_parts.BrowLeft.localRotation, Quaternion.Euler(0f, 0f, -bAng), dt * 8f);
+                _parts.BrowRight.localRotation = Quaternion.Slerp(_parts.BrowRight.localRotation, Quaternion.Euler(0f, 0f, bAng), dt * 8f);
+                _parts.BrowLeft.localPosition = Vector3.Lerp(_parts.BrowLeft.localPosition, new Vector3(-0.106f, bY, 0.234f), dt * 8f);
+                _parts.BrowRight.localPosition = Vector3.Lerp(_parts.BrowRight.localPosition, new Vector3(0.106f, bY, 0.234f), dt * 8f);
+            }
+
+            // Closed peaceful smile when calm; opens happily with tongue peeking during belly-slaps!
+            bool happySlap = _bellySlapTimer > 0f;
+            if (_parts.JawPivot != null)
+                _parts.JawPivot.localRotation = Quaternion.Slerp(_parts.JawPivot.localRotation, Quaternion.Euler(happySlap ? 18f : 0f, 0f, 0f), dt * 14f);
+            if (_parts.TonguePivot != null)
+            {
+                Vector3 tScale = happySlap ? Vector3.one : new Vector3(0.01f, 0.01f, 0.01f);
+                _parts.TonguePivot.localScale = Vector3.Lerp(_parts.TonguePivot.localScale, tScale, dt * 16f);
+                _parts.TonguePivot.localPosition = Vector3.Lerp(_parts.TonguePivot.localPosition, new Vector3(0f, -0.006f, happySlap ? 0.112f : 0.058f), dt * 14f);
+                _parts.TonguePivot.localRotation = Quaternion.Euler(happySlap ? 12f : 0f, happySlap ? Mathf.Sin(t * 16f) * 16f : 0f, 0f);
+            }
+
+            if (_parts.TailPivot != null)
+                _parts.TailPivot.localRotation = Quaternion.Euler(0f, Mathf.Sin(t * 3.4f) * 16f, 0f);
+
+            // Dual-gyro hoverboard gently rocks as seal shifts weight!
+            SnapHoverboardUnderSeal(pitchRock * 0.85f, sway * 0.3f, Mathf.Sin(t * 1.9f) * 6f);
+            float wheelDelta = Mathf.Cos(t * 1.3f) * 35f * dt;
+            _wheelAngleL += wheelDelta;
+            _wheelAngleR += wheelDelta;
+            if (_parts.WheelLeft != null) _parts.WheelLeft.localRotation = Quaternion.Euler(_wheelAngleL, 0f, 0f);
+            if (_parts.WheelRight != null) _parts.WheelRight.localRotation = Quaternion.Euler(_wheelAngleR, 0f, 0f);
             UpdateHoverboardLights(dt);
+        }
+
+        // Natural, expressive flipper poses (relaxed droop -> playful belly-slap -> dynamic surfer balance!)
+        private void ApplyNaturalFlippers(float dt, float speedFactor, float yawRate, float balanceSway, bool caught)
+        {
+            if (_parts.LeftFlipperPivot == null || _parts.RightFlipperPivot == null) return;
+
+            Quaternion targetL, targetR, tipL = Quaternion.identity, tipR = Quaternion.identity;
+
+            if (caught)
+            {
+                // Frantic comedic flipper slapping during jumpscare!
+                float f = Mathf.Sin(Time.time * 26f);
+                targetL = Quaternion.Euler(25f + f * 35f, -35f, -20f + f * 40f);
+                targetR = Quaternion.Euler(25f - f * 35f, 35f, 20f + f * 40f);
+            }
+            else if (_bellySlapTimer > 0f)
+            {
+                // Viral seal belly-slap! Flippers curl inward toward belly and slap rhythmically!
+                float slap = Mathf.Sin(_bellySlapTimer * 32f);
+                float inAngle = 32f + slap * 24f;
+                targetL = Quaternion.Euler(18f, -inAngle, 34f + slap * 10f);
+                targetR = Quaternion.Euler(18f, inAngle, -34f - slap * 10f);
+                tipL = Quaternion.Euler(0f, -18f, 12f);
+                tipR = Quaternion.Euler(0f, 18f, -12f);
+            }
+            else
+            {
+                // Natural relaxed seal posture when slow (draped ~48 deg down along belly, NOT stiff T-pose!)
+                // Smoothly spreads outward like a surfer as speed increases!
+                float relaxDroop = Mathf.Lerp(50f, 16f, speedFactor);
+                float balanceWave = Mathf.Sin(_ridePhase) * (8f + speedFactor * 18f);
+                float turnCounter = Mathf.Clamp(yawRate * 0.24f, -22f, 22f);
+                float breathLift = Mathf.Sin(_breathPhase) * 4f;
+                float fwdSweep = Mathf.Lerp(16f, -8f, speedFactor);
+
+                // Left flipper: positive Z drops DOWN toward belly, negative Z raises OUTWARD!
+                float zL = relaxDroop + balanceWave - turnCounter - breathLift;
+                // Right flipper: negative Z drops DOWN toward belly, positive Z raises OUTWARD!
+                float zR = -relaxDroop + balanceWave - turnCounter + breathLift;
+
+                targetL = Quaternion.Euler(10f + speedFactor * 10f, -fwdSweep, zL);
+                targetR = Quaternion.Euler(10f + speedFactor * 10f, fwdSweep, zR);
+
+                // Soft outward wrist curl at the flipper tips (gives lifelike organic flexibility!)
+                float tipFlex = Mathf.Sin(_ridePhase - 0.7f) * (8f + speedFactor * 14f);
+                tipL = Quaternion.Euler(0f, 0f, -14f + tipFlex);
+                tipR = Quaternion.Euler(0f, 0f, 14f + tipFlex);
+            }
+
+            _parts.LeftFlipperPivot.localRotation = Quaternion.Slerp(_parts.LeftFlipperPivot.localRotation, targetL, Mathf.Clamp01(dt * 12f));
+            _parts.RightFlipperPivot.localRotation = Quaternion.Slerp(_parts.RightFlipperPivot.localRotation, targetR, Mathf.Clamp01(dt * 12f));
+            if (_parts.LeftFlipperTip != null) _parts.LeftFlipperTip.localRotation = Quaternion.Slerp(_parts.LeftFlipperTip.localRotation, tipL, Mathf.Clamp01(dt * 14f));
+            if (_parts.RightFlipperTip != null) _parts.RightFlipperTip.localRotation = Quaternion.Slerp(_parts.RightFlipperTip.localRotation, tipR, Mathf.Clamp01(dt * 14f));
         }
 
         private void UpdateChaseAndMusic(float dt)
@@ -466,7 +778,7 @@ namespace GrannyLegacySealMod
             }
             catch { }
 
-            bool grannyActive = gameObject.activeInHierarchy && !_ai.IsDying && !_ai.Frozen && !_ai.Tranquilized;
+            bool grannyActive = gameObject.activeInHierarchy && !_ai.IsDying;
             bool rawChase = grannyActive && (_ai.IsChasing || seeing || bgHunting);
 
             if (rawChase)
@@ -477,7 +789,7 @@ namespace GrannyLegacySealMod
                     _barkCooldown = 4.5f;
                 }
                 _isChasingNow = true;
-                _chaseHoldTimer = 2.0f; // Keep music pumping briefly around corners!
+                _chaseHoldTimer = 2.0f;
             }
             else
             {
@@ -485,14 +797,12 @@ namespace GrannyLegacySealMod
                 if (_chaseHoldTimer > 0f) _chaseHoldTimer -= dt;
             }
 
-            // Mute original granny voice & footstep sources when riding so seal sounds shine
             try
             {
                 if (_ai.FootstepS != null) _ai.FootstepS.volume = 0f;
             }
             catch { }
 
-            // Play / fade hilarious chase music!
             if (_chaseMusicSource != null && _chaseMusicSource.clip != null)
             {
                 bool shouldPlay = grannyActive && (_isChasingNow || _chaseHoldTimer > 0f) && Time.timeScale > 0.05f;
@@ -504,7 +814,6 @@ namespace GrannyLegacySealMod
                 if (_chaseVolume > 0.005f)
                 {
                     if (!_chaseMusicSource.isPlaying) _chaseMusicSource.Play();
-                    // Slightly speed up music pitch when seal is SUPER close to you for extra panic comedy!
                     float dist = _ai.DistanceFromPlayer;
                     float closeDist = 5.5f * _modelScale;
                     float targetPitch = (dist > 0.1f && dist < closeDist) ? Mathf.Lerp(1.13f, 1.0f, dist / closeDist) : 1.0f;
@@ -523,23 +832,20 @@ namespace GrannyLegacySealMod
             float intensity;
             if (IsChasingActive)
             {
-                // INSANE RGB PARTY CHASE LIGHTS!!
                 float hue = (Time.time * 1.85f) % 1f;
                 col = Color.HSVToRGB(hue, 0.95f, 1f);
-                intensity = 1.6f + Mathf.Sin(Time.time * 18f) * 0.4f;
+                intensity = 1.45f + Mathf.Sin(Time.time * 18f) * 0.35f;
             }
             else if (_state == SealMoveState.CrawlingStairs)
             {
-                // Blinking hazard amber/cyan while hoverboard waits at end of stairs!
                 float blink = Mathf.Sin(Time.time * 9f) > 0f ? 1f : 0.25f;
                 col = new Color(1.0f, 0.72f, 0.1f) * blink;
-                intensity = 1.3f * blink;
+                intensity = 1.15f * blink;
             }
             else
             {
-                // Cool icy cyan cruising headlights (not too bright so seal fur stays crisp!)
                 col = new Color(0.18f, 0.85f, 1.0f);
-                intensity = 0.85f;
+                intensity = 0.35f;
             }
 
             if (_parts.HoverLight != null)
@@ -551,39 +857,43 @@ namespace GrannyLegacySealMod
             {
                 _parts.HeadlightMat.color = col;
                 if (_parts.HeadlightMat.HasProperty("_EmissionColor"))
-                    _parts.HeadlightMat.SetColor("_EmissionColor", col * 2.6f);
+                    _parts.HeadlightMat.SetColor("_EmissionColor", col * 2.4f);
             }
             if (_parts.UnderGlowMat != null)
             {
                 _parts.UnderGlowMat.color = col;
                 if (_parts.UnderGlowMat.HasProperty("_EmissionColor"))
-                    _parts.UnderGlowMat.SetColor("_EmissionColor", col * 2.2f);
+                    _parts.UnderGlowMat.SetColor("_EmissionColor", col * 2.0f);
             }
         }
 
-        // ===================== STATE 1: RIDING ON HOVERBOARD =====================
+        // ===================== STATE 1: LIVELY RIDING ON DUAL-GYRO HOVERBOARD =====================
         private void UpdateRidingState(float dt, float horizSpeed, float forwardSpeed, float yawRate, bool disabled, bool caught)
         {
             _crawlBlend = Mathf.MoveTowards(_crawlBlend, 0f, dt * 5f);
 
-            // Spin hoverboard wheels proportionally to real forward travel!
+            // Differential wheel spinning (outer wheel spins faster on turns like a real hoverboard!)
             float wheelRadius = 0.16f * _modelScale;
-            _wheelAngle += (forwardSpeed / wheelRadius) * Mathf.Rad2Deg * dt;
-            if (_parts.WheelLeft != null) _parts.WheelLeft.localRotation = Quaternion.Euler(_wheelAngle, 0f, 0f);
-            if (_parts.WheelRight != null) _parts.WheelRight.localRotation = Quaternion.Euler(_wheelAngle, 0f, 0f);
+            float turnDiff = yawRate * Mathf.Deg2Rad * (0.37f * _modelScale);
+            _wheelAngleL += ((forwardSpeed + turnDiff) / wheelRadius) * Mathf.Rad2Deg * dt;
+            _wheelAngleR += ((forwardSpeed - turnDiff) / wheelRadius) * Mathf.Rad2Deg * dt;
+            if (_parts.WheelLeft != null) _parts.WheelLeft.localRotation = Quaternion.Euler(_wheelAngleL, 0f, 0f);
+            if (_parts.WheelRight != null) _parts.WheelRight.localRotation = Quaternion.Euler(_wheelAngleR, 0f, 0f);
 
-            // Dynamic leaning & hoverboard balance animation! (calibrated to Granny Legacy speeds: patrol ~2.2, chase ~5-8!)
+            // Calibrated to Granny Legacy speeds (patrol ~2.2, chase ~5-8)
             float speedFactor = Mathf.Clamp01(horizSpeed / 4.2f);
-            _ridePhase += dt * (2.8f + speedFactor * (IsChasingActive ? 8.0f : 5.2f));
+            _ridePhase += dt * (2.6f + speedFactor * (IsChasingActive ? 8.2f : 5.0f));
+
+            // 168 BPM chase groove bounce!
+            float chaseBeat = IsChasingActive ? Mathf.Abs(Mathf.Sin(Time.time * (168f / 60f) * Mathf.PI)) : 0f;
 
             float forwardLean = Mathf.Clamp(forwardSpeed * 3.6f, -8f, 19f);
-            float turnRoll = Mathf.Clamp(-yawRate * 0.13f, -18f, 18f);
-            float balanceSway = Mathf.Sin(_ridePhase) * (3.5f + speedFactor * 6.5f);
-            float bouncyBob = Mathf.Abs(Mathf.Sin(_ridePhase)) * (0.012f + speedFactor * 0.032f);
+            float turnRoll = Mathf.Clamp(-yawRate * 0.15f, -20f, 20f);
+            float balanceSway = Mathf.Sin(_ridePhase) * (3.2f + speedFactor * 6.5f);
+            float bouncyBob = Mathf.Abs(Mathf.Sin(_ridePhase)) * (0.012f + speedFactor * 0.028f) + chaseBeat * 0.025f;
 
             if (caught)
             {
-                // Jumpscare pose: seal lunges forward & flaps wildly!
                 forwardLean = 14f;
                 balanceSway = Mathf.Sin(Time.time * 24f) * 12f;
                 bouncyBob = Mathf.Abs(Mathf.Sin(Time.time * 18f)) * 0.06f;
@@ -591,29 +901,39 @@ namespace GrannyLegacySealMod
 
             _parts.BodyPivot.localPosition = new Vector3(0f, 0.25f + bouncyBob, 0f);
             _parts.BodyPivot.localRotation = Quaternion.Euler(forwardLean, 0f, turnRoll + balanceSway);
+
+            // Soft torso squash & stretch with breathing
+            float breath = Mathf.Sin(_breathPhase);
             _parts.TorsoTransform.localScale = new Vector3(
-                1f + Mathf.Sin(_ridePhase * 2f) * 0.03f * speedFactor,
-                1f - Mathf.Sin(_ridePhase * 2f) * 0.025f * speedFactor,
-                1f + Mathf.Sin(_ridePhase * 2f) * 0.03f * speedFactor
+                1f + breath * 0.018f + Mathf.Sin(_ridePhase * 2f) * 0.024f * speedFactor,
+                1f - Mathf.Sin(_ridePhase * 2f) * 0.022f * speedFactor - chaseBeat * 0.03f,
+                1f + breath * 0.022f + Mathf.Sin(_ridePhase * 2f) * 0.024f * speedFactor
             );
 
-            // Front flippers held out to balance like a pro hoverboarder (or slapping wildly during attack!)
-            float armFlap = caught
-                ? Mathf.Sin(Time.time * 26f) * 48f
-                : Mathf.Sin(_ridePhase) * (12f + speedFactor * 20f);
-            float armRaise = 12f + speedFactor * 16f;
-            _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(forwardLean * 0.6f, -10f, -armRaise + armFlap);
-            _parts.RightFlipperPivot.localRotation = Quaternion.Euler(forwardLean * 0.6f, 10f, armRaise + armFlap);
+            // Upper spine twists dynamically into turns and grooves to chase music!
+            if (_parts.UpperBodyPivot != null)
+            {
+                float spineTwist = Mathf.Clamp(yawRate * 0.16f, -22f, 22f);
+                float spinePitch = breath * 2.5f + chaseBeat * 6.5f;
+                float spineCounterRoll = -balanceSway * 0.35f;
+                _parts.UpperBodyPivot.localRotation = Quaternion.Slerp(
+                    _parts.UpperBodyPivot.localRotation,
+                    Quaternion.Euler(spinePitch, spineTwist, spineCounterRoll),
+                    dt * 12f
+                );
+            }
 
-            // Hind flippers planted solidly on the two hoverboard footpads!
-            _parts.LeftHindPivot.localRotation = Quaternion.Euler(-forwardLean * 0.7f, -6f, -(turnRoll + balanceSway) * 0.5f);
-            _parts.RightHindPivot.localRotation = Quaternion.Euler(-forwardLean * 0.7f, 6f, -(turnRoll + balanceSway) * 0.5f);
-            _parts.TailPivot.localRotation = Quaternion.Euler(0f, Mathf.Sin(_ridePhase * 1.5f) * 14f, 0f);
+            ApplyNaturalFlippers(dt, speedFactor, yawRate, balanceSway, caught);
 
-            // Keep hoverboard snapped smoothly beneath the seal's hind flippers!
-            SnapHoverboardUnderSeal(forwardLean * 0.55f, turnRoll * 0.35f);
+            // Hind flippers press dynamically on dual-gyro footpads!
+            float diffTilt = Mathf.Clamp(yawRate * 0.12f, -14f, 14f);
+            _parts.LeftHindPivot.localRotation = Quaternion.Euler(-forwardLean * 0.65f + diffTilt, -6f, -(turnRoll + balanceSway) * 0.45f);
+            _parts.RightHindPivot.localRotation = Quaternion.Euler(-forwardLean * 0.65f - diffTilt, 6f, -(turnRoll + balanceSway) * 0.45f);
+            _parts.TailPivot.localRotation = Quaternion.Euler(0f, Mathf.Sin(_ridePhase * 1.6f) * (16f + speedFactor * 14f), 0f);
 
-            // Check if we're approaching stairs (going UP or DOWN)!
+            // Hoverboard deck halves tilt differentially when steering!
+            SnapHoverboardUnderSeal(forwardLean * 0.55f, turnRoll * 0.32f, diffTilt);
+
             if (!disabled && !caught && _stairCooldown <= 0f && horizSpeed > 0.55f)
             {
                 if (DetectUpcomingStairs(out Vector3 throwTarget, out bool goingUp))
@@ -623,7 +943,7 @@ namespace GrannyLegacySealMod
             }
         }
 
-        private void SnapHoverboardUnderSeal(float pitchDeg, float rollDeg)
+        private void SnapHoverboardUnderSeal(float pitchDeg, float rollDeg, float diffGyroTilt)
         {
             if (_parts.HoverboardRoot == null) return;
             Vector3 worldFloorPos = _parts.SealRoot.transform.position;
@@ -631,15 +951,17 @@ namespace GrannyLegacySealMod
             _parts.HoverboardRoot.transform.rotation = transform.rotation;
             _parts.HoverboardVisual.localPosition = new Vector3(0f, 0.16f, 0f);
             _parts.HoverboardVisual.localRotation = Quaternion.Euler(pitchDeg, 0f, rollDeg);
+
+            if (_parts.DeckLeftPivot != null) _parts.DeckLeftPivot.localRotation = Quaternion.Euler(diffGyroTilt, 0f, 0f);
+            if (_parts.DeckRightPivot != null) _parts.DeckRightPivot.localRotation = Quaternion.Euler(-diffGyroTilt, 0f, 0f);
         }
 
-        // ===================== STAIRS DETECTION (UP & DOWN, CALIBRATED TO GRANNY LEGACY FLOOR HEIGHT ~6.0u!) =====================
+        // ===================== STAIRS DETECTION (UP & DOWN, GRANNY LEGACY CALIBRATED!) =====================
         private bool DetectUpcomingStairs(out Vector3 throwTarget, out bool goingUp)
         {
             throwTarget = Vector3.zero;
             goingUp = true;
 
-            // METHOD A: Look ahead along NavMeshAgent.path.corners!
             if (_agent != null && _agent.isOnNavMesh && _agent.hasPath)
             {
                 var path = _agent.path;
@@ -670,7 +992,6 @@ namespace GrannyLegacySealMod
 
                                 if (stairStartIdx < 0)
                                 {
-                                    // Trigger right as seal approaches first step (within 3.8u)
                                     if (isSteep && distWalked <= 3.8f)
                                     {
                                         stairStartIdx = i;
@@ -681,7 +1002,6 @@ namespace GrannyLegacySealMod
                                 }
                                 else
                                 {
-                                    // Follow the entire staircase flight (including small landings < 4.5u)
                                     if (isSteep && Mathf.Sign(dy) == stairSign)
                                     {
                                         stairEndIdx = i;
@@ -693,15 +1013,10 @@ namespace GrannyLegacySealMod
                                         float nextHoriz = new Vector2(nextSeg.x, nextSeg.z).magnitude;
                                         float nextSlope = Mathf.Abs(nextSeg.y) / Mathf.Max(nextHoriz, 0.10f);
                                         if (nextSlope >= 0.22f && Mathf.Sign(nextSeg.y) == stairSign)
-                                        {
                                             stairEndIdx = i;
-                                        }
                                         else break;
                                     }
-                                    else
-                                    {
-                                        break;
-                                    }
+                                    else break;
                                 }
                                 distWalked += segLen;
                                 if (stairStartIdx < 0 && distWalked > 4.5f) break;
@@ -709,13 +1024,11 @@ namespace GrannyLegacySealMod
                             prev = next;
                         }
 
-                        // Granny Legacy floor height is ~6.0u; real stairs span >= 1.6u vertical delta!
                         if (stairStartIdx >= 0 && Mathf.Abs(totalDy) >= 1.6f)
                         {
                             goingUp = totalDy > 0f;
                             Vector3 endCorner = corners[stairEndIdx];
 
-                            // Step slightly past the stair exit onto the flat landing!
                             Vector3 exitDir = (stairEndIdx + 1 < corners.Length)
                                 ? (corners[stairEndIdx + 1] - endCorner)
                                 : (endCorner - (stairEndIdx > 0 ? corners[stairEndIdx - 1] : transform.position));
@@ -728,7 +1041,6 @@ namespace GrannyLegacySealMod
                             if (toTarget.magnitude > 18.0f)
                                 rawTarget = transform.position + toTarget.normalized * 16.5f;
 
-                            // Keep SamplePosition radius <= 2.2u so it NEVER snaps to a different floor!
                             if (NavMesh.SamplePosition(rawTarget, out NavMeshHit hit, 2.2f, -1))
                                 throwTarget = hit.position;
                             else
@@ -741,7 +1053,6 @@ namespace GrannyLegacySealMod
                 }
             }
 
-            // METHOD B: Live vertical slope detection fallback (works even on slow Easy patrol speed ~2.0!)
             float hSpd = new Vector2(_smoothVel.x, _smoothVel.z).magnitude;
             float liveSlope = Mathf.Abs(_smoothVel.y) / Mathf.Max(hSpd, 0.15f);
             if (Mathf.Abs(_smoothVel.y) > 0.42f && liveSlope > 0.25f)
@@ -806,7 +1117,6 @@ namespace GrannyLegacySealMod
             float dist = Vector3.Distance(_boardStartPos, _boardTargetPos);
             _boardFlightDuration = Mathf.Clamp(dist / (6.6f * ws), 0.48f, 1.15f);
 
-            // Compute a nice comedic high arc while checking ceiling clearance!
             float desiredPeak = Mathf.Max(_boardStartPos.y, _boardTargetPos.y) + (0.90f * ws) + dist * 0.14f;
             Vector3 midXZ = (_boardStartPos + _boardTargetPos) * 0.5f;
             Vector3 rayOrigin = new Vector3(midXZ.x, Mathf.Max(_boardStartPos.y, _boardTargetPos.y) + 0.3f * ws, midXZ.z);
@@ -816,7 +1126,6 @@ namespace GrannyLegacySealMod
             }
             _boardArcPeakY = Mathf.Max(desiredPeak, Mathf.Max(_boardStartPos.y, _boardTargetPos.y) + 0.35f * ws);
 
-            // Random chaotic tumble spin in mid-air!
             _boardSpinEuler = new Vector3(
                 UnityEngine.Random.Range(420f, 640f),
                 UnityEngine.Random.Range(220f, 440f) * (UnityEngine.Random.value > 0.5f ? 1f : -1f),
@@ -827,6 +1136,7 @@ namespace GrannyLegacySealMod
             float landYaw = flatDir.sqrMagnitude > 0.01f ? Quaternion.LookRotation(flatDir).eulerAngles.y : transform.eulerAngles.y;
             _boardLandRot = Quaternion.Euler(0f, landYaw + UnityEngine.Random.Range(-25f, 25f), 0f);
 
+            AddBellyJiggleImpulse(2.0f);
             Plugin.Log.LogInfo($"[SealMod] STAIRS DETECTED ({(goingUp ? "UP" : "DOWN")})! Throwing hoverboard {dist:F1}m ahead to {_boardTargetPos}!");
         }
 
@@ -836,16 +1146,15 @@ namespace GrannyLegacySealMod
             const float launchTime = 0.14f;
             const float throwTotalDur = 0.34f;
 
-            // Seal hops off hoverboard, winds up both flippers, and YEETS the hoverboard!
             if (_stateTimer < launchTime)
             {
                 float u = _stateTimer / launchTime;
-                // Wind-up crouch + flippers pull back!
-                _parts.BodyPivot.localPosition = new Vector3(0f, Mathf.Lerp(0.20f, 0.12f, u), -0.06f * u);
-                _parts.BodyPivot.localRotation = Quaternion.Euler(Mathf.Lerp(6f, -16f, u), 0f, 0f);
-                _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(-45f * u, 30f * u, -40f);
-                _parts.RightFlipperPivot.localRotation = Quaternion.Euler(-45f * u, -30f * u, 40f);
-                SnapHoverboardUnderSeal(-10f * u, 0f);
+                _parts.BodyPivot.localPosition = new Vector3(0f, Mathf.Lerp(0.25f, 0.13f, u), -0.06f * u);
+                _parts.BodyPivot.localRotation = Quaternion.Euler(Mathf.Lerp(6f, -18f, u), 0f, 0f);
+                if (_parts.UpperBodyPivot != null) _parts.UpperBodyPivot.localRotation = Quaternion.Euler(-14f * u, 0f, 0f);
+                _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(-48f * u, 30f * u, -38f);
+                _parts.RightFlipperPivot.localRotation = Quaternion.Euler(-48f * u, -30f * u, 38f);
+                SnapHoverboardUnderSeal(-10f * u, 0f, 0f);
             }
             else
             {
@@ -853,22 +1162,22 @@ namespace GrannyLegacySealMod
                 {
                     _boardLaunched = true;
                     _boardStartPos = _parts.HoverboardRoot.transform.position;
-                    // Play hilarious cartoon throw whoosh!
+                    AddBellyJiggleImpulse(-2.6f);
                     if (_boardSfxSource != null && SealAudioBank.HoverboardThrow != null)
                     {
                         _boardSfxSource.pitch = UnityEngine.Random.Range(0.92f, 1.12f);
                         _boardSfxSource.PlayOneShot(SealAudioBank.HoverboardThrow, 1.0f);
                     }
-                    _barkMouthTimer = 0.35f;
+                    _barkMouthTimer = 0.38f;
                 }
 
                 float u = Mathf.Clamp01((_stateTimer - launchTime) / (throwTotalDur - launchTime));
-                // Follow-through heave forward & flopping down onto belly!
                 _crawlBlend = u;
                 _parts.BodyPivot.localPosition = new Vector3(0f, Mathf.Lerp(0.18f, 0.26f, u), 0.10f * Mathf.Sin(u * Mathf.PI));
                 _parts.BodyPivot.localRotation = Quaternion.Euler(Mathf.Lerp(28f, 80f, u), 0f, 0f);
-                _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(Mathf.Lerp(65f, 20f, u), -35f, -20f);
-                _parts.RightFlipperPivot.localRotation = Quaternion.Euler(Mathf.Lerp(65f, 20f, u), 35f, 20f);
+                if (_parts.UpperBodyPivot != null) _parts.UpperBodyPivot.localRotation = Quaternion.Euler(Mathf.Lerp(22f, -12f, u), 0f, 0f);
+                _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(Mathf.Lerp(68f, 20f, u), -35f, -18f);
+                _parts.RightFlipperPivot.localRotation = Quaternion.Euler(Mathf.Lerp(68f, 20f, u), 35f, 18f);
             }
 
             if (_stateTimer >= throwTotalDur)
@@ -878,19 +1187,17 @@ namespace GrannyLegacySealMod
             }
         }
 
-        // ===================== STATE 3: BELLY-CRAWLING UP OR DOWN STAIRS! =====================
+        // ===================== STATE 3: FLEXIBLE BELLY-CRAWLING UP OR DOWN STAIRS! =====================
         private void UpdateCrawlingState(float dt, float horizSpeed, float forwardSpeed, float velY)
         {
             _stateTimer += dt;
             _crawlBlend = Mathf.MoveTowards(_crawlBlend, 1f, dt * 6f);
 
-            // Real staircase pitch angle based on vertical velocity!
             float speedTotal = Mathf.Sqrt(horizSpeed * horizSpeed + velY * velY);
             float slopeDeg = speedTotal > 0.25f
                 ? Mathf.Clamp(Mathf.Atan2(-velY, Mathf.Max(horizSpeed, 0.2f)) * Mathf.Rad2Deg, -42f, 42f)
                 : (_crawlingUp ? -28f : 28f);
 
-            // Seal belly-hop / inchworm crawl cycle! (calibrated to Granny Legacy speeds ~2-7u/s!)
             if (speedTotal > 0.25f)
             {
                 _crawlPhase += dt * (4.5f + speedTotal * 1.45f);
@@ -898,7 +1205,7 @@ namespace GrannyLegacySealMod
                 if (halfCycle > _lastSlapHalfCycle)
                 {
                     _lastSlapHalfCycle = halfCycle;
-                    // Wet funny flipper/belly SLAP on every crawl stroke!
+                    AddBellyJiggleImpulse(1.9f); // Big chubby belly bounce on every stair flop!
                     if (_sfxSource != null && SealAudioBank.SealCrawlSlap != null)
                     {
                         _sfxSource.pitch = UnityEngine.Random.Range(0.85f, 1.22f);
@@ -910,40 +1217,42 @@ namespace GrannyLegacySealMod
             float hopWave = Mathf.Sin(_crawlPhase);
             float absHop = Mathf.Abs(hopWave);
 
-            // Lay seal flat on its plump belly (84 deg forward pitch + stair slope!)
             float bellyPitch = 84f + slopeDeg;
-            float bellyRoll = Mathf.Sin(_crawlPhase * 0.5f) * 9f; // Funny side-to-side waddle
-            float bellyHopY = 0.25f + absHop * 0.10f;
+            float bellyRoll = Mathf.Sin(_crawlPhase * 0.5f) * 11f;
+            float bellyHopY = 0.25f + absHop * 0.11f;
 
-            _parts.BodyPivot.localPosition = new Vector3(0f, bellyHopY, 0.08f * hopWave);
+            _parts.BodyPivot.localPosition = new Vector3(0f, bellyHopY, 0.09f * hopWave);
             _parts.BodyPivot.localRotation = Quaternion.Euler(bellyPitch, 0f, bellyRoll);
 
-            // Chubby inchworm squash-and-stretch!
+            // Articulated spine arches & flexes organically like a real bouncing galumphing seal!
+            if (_parts.UpperBodyPivot != null)
+            {
+                float spineArch = -14f - hopWave * 16f;
+                float spineWiggle = Mathf.Cos(_crawlPhase * 0.5f) * 10f;
+                _parts.UpperBodyPivot.localRotation = Quaternion.Euler(spineArch, spineWiggle, 0f);
+            }
+
             _parts.TorsoTransform.localScale = new Vector3(
-                1f + 0.08f * (1f - absHop),
-                1f + 0.11f * hopWave,
-                1f - 0.07f * hopWave
+                1f + 0.09f * (1f - absHop),
+                1f + 0.12f * hopWave,
+                1f - 0.08f * hopWave
             );
 
-            // Front flippers reach far forward and paddle vigorously backward along the steps!
             float stroke = Mathf.Sin(_crawlPhase);
-            float lift = Mathf.Max(0f, Mathf.Cos(_crawlPhase)) * 28f;
-            _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(-68f + stroke * 36f, -25f - lift * 0.6f, -32f + lift);
-            _parts.RightFlipperPivot.localRotation = Quaternion.Euler(-68f + stroke * 36f, 25f + lift * 0.6f, 32f - lift);
+            float lift = Mathf.Max(0f, Mathf.Cos(_crawlPhase)) * 30f;
+            _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(-66f + stroke * 38f, -25f - lift * 0.6f, -26f + lift);
+            _parts.RightFlipperPivot.localRotation = Quaternion.Euler(-66f + stroke * 38f, 25f + lift * 0.6f, 26f - lift);
 
-            // Hind flippers trail behind & flop up and down!
-            float tailFlop = Mathf.Sin(_crawlPhase - 0.9f) * 24f;
+            float tailFlop = Mathf.Sin(_crawlPhase - 0.9f) * 28f;
             _parts.LeftHindPivot.localRotation = Quaternion.Euler(-75f + tailFlop, -10f, 0f);
             _parts.RightHindPivot.localRotation = Quaternion.Euler(-75f + tailFlop, 10f, 0f);
-            _parts.TailPivot.localRotation = Quaternion.Euler(tailFlop * 0.8f, 0f, 0f);
+            _parts.TailPivot.localRotation = Quaternion.Euler(tailFlop * 0.9f, 0f, 0f);
 
-            // Track whether we've finished the stairs and reached flat ground
             if (Mathf.Abs(velY) < (0.14f * _modelScale))
                 _flatFloorTimer += dt;
             else
                 _flatFloorTimer = 0f;
 
-            // Check if seal reached its thrown hoverboard -> REMOUNT!!
             float distToBoard = Vector3.Distance(_parts.SealRoot.transform.position, _parts.HoverboardRoot.transform.position);
             if (_boardLanded && !_boardReturning && distToBoard <= (1.55f * _modelScale))
             {
@@ -951,8 +1260,6 @@ namespace GrannyLegacySealMod
                 return;
             }
 
-            // Smart recovery: if player baited Granny to turn around mid-stairs and she walked away on flat floor,
-            // OR after 11 seconds max, summon the hoverboard rolling/flying back to the seal so it NEVER gets lost!
             if (_boardLanded && !_boardReturning)
             {
                 bool wanderedAwayOnFlat = (_stateTimer > 1.3f && _flatFloorTimer > 0.9f && distToBoard > (2.5f * _modelScale));
@@ -982,7 +1289,6 @@ namespace GrannyLegacySealMod
             _boardStartPos = _parts.HoverboardRoot.transform.position;
             _boardLandRot = _parts.HoverboardRoot.transform.rotation;
 
-            // Signature hoverboard power-on "BEEP-BEEP!"
             if (_boardSfxSource != null && SealAudioBank.HoverboardMount != null)
             {
                 _boardSfxSource.pitch = 1.0f;
@@ -998,19 +1304,18 @@ namespace GrannyLegacySealMod
             float u = Mathf.Clamp01(_stateTimer / mountDur);
             float smooth = u * u * (3f - 2f * u);
 
-            // Cute little celebratory hop from belly straight onto standing flippers!
-            float hopArc = Mathf.Sin(u * Mathf.PI) * 0.42f;
-            _parts.BodyPivot.localPosition = new Vector3(0f, Mathf.Lerp(0.25f, 0.25f, smooth) + hopArc, 0f);
+            float hopArc = Mathf.Sin(u * Mathf.PI) * 0.44f;
+            _parts.BodyPivot.localPosition = new Vector3(0f, 0.25f + hopArc, 0f);
             _parts.BodyPivot.localRotation = Quaternion.Euler(Mathf.Lerp(78f, 6f, smooth), 0f, 0f);
+            if (_parts.UpperBodyPivot != null)
+                _parts.UpperBodyPivot.localRotation = Quaternion.Slerp(_parts.UpperBodyPivot.localRotation, Quaternion.identity, dt * 14f);
             _parts.TorsoTransform.localScale = Vector3.Lerp(_parts.TorsoTransform.localScale, Vector3.one, dt * 14f);
 
-            // Flippers flare outward triumphantly!
-            _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(-55f, -18f, smooth));
-            _parts.RightFlipperPivot.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(55f, 18f, smooth));
+            _parts.LeftFlipperPivot.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(-55f, 32f, smooth));
+            _parts.RightFlipperPivot.localRotation = Quaternion.Euler(0f, 0f, Mathf.Lerp(55f, -32f, smooth));
             _parts.LeftHindPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-60f, 0f, smooth), -6f, 0f);
             _parts.RightHindPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-60f, 0f, smooth), 6f, 0f);
 
-            // Hoverboard glides cleanly right under the seal's feet!
             _parts.HoverboardRoot.transform.position = Vector3.Lerp(_boardStartPos, _parts.SealRoot.transform.position, smooth);
             _parts.HoverboardRoot.transform.rotation = Quaternion.Slerp(_boardLandRot, transform.rotation, smooth);
             _parts.HoverboardVisual.localPosition = new Vector3(0f, 0.16f, 0f);
@@ -1022,7 +1327,8 @@ namespace GrannyLegacySealMod
                 _stateTimer = 0f;
                 _stairCooldown = 0.85f;
                 _crawlBlend = 0f;
-                SnapHoverboardUnderSeal(0f, 0f);
+                AddBellyJiggleImpulse(-2.2f); // Chubby landing jiggle!
+                SnapHoverboardUnderSeal(0f, 0f, 0f);
             }
         }
 
@@ -1054,7 +1360,6 @@ namespace GrannyLegacySealMod
                 _boardFlightTimer += dt;
                 float u = Mathf.Clamp01(_boardFlightTimer / _boardFlightDuration);
 
-                // Smooth quadratic Bezier arc from _boardStartPos -> peak -> _boardTargetPos!
                 Vector3 p0 = _boardStartPos;
                 Vector3 p2 = _boardTargetPos;
                 Vector3 p1 = new Vector3((p0.x + p2.x) * 0.5f, _boardArcPeakY, (p0.z + p2.z) * 0.5f);
@@ -1065,7 +1370,6 @@ namespace GrannyLegacySealMod
                 _parts.HoverboardVisual.localPosition = new Vector3(0f, 0.16f, 0f);
                 _parts.HoverboardVisual.Rotate(_boardSpinEuler * dt, Space.Self);
 
-                // Spin wheels wildly in mid-air too!
                 if (_parts.WheelLeft != null) _parts.WheelLeft.Rotate(900f * dt, 0f, 0f, Space.Self);
                 if (_parts.WheelRight != null) _parts.WheelRight.Rotate(900f * dt, 0f, 0f, Space.Self);
 
@@ -1075,7 +1379,6 @@ namespace GrannyLegacySealMod
                     _boardBounceTimer = 0f;
                     _parts.HoverboardRoot.transform.position = _boardTargetPos;
                     _parts.HoverboardRoot.transform.rotation = _boardLandRot;
-                    // Loud funny clatter sound on landing!
                     if (_boardSfxSource != null && SealAudioBank.HoverboardLand != null)
                     {
                         _boardSfxSource.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
@@ -1085,7 +1388,6 @@ namespace GrannyLegacySealMod
             }
             else
             {
-                // Cute damped bounce right after landing, then idle waiting on the landing!
                 _boardBounceTimer += dt;
                 if (_boardBounceTimer < 0.55f)
                 {
@@ -1103,58 +1405,77 @@ namespace GrannyLegacySealMod
             }
         }
 
-        // ===================== EXPRESSIVE SEAL HEAD, EYEBROWS & JAW =====================
-        private void UpdateHeadAndExpressions(float dt, bool caught)
+        // ===================== EXPRESSIVE SEAL HEAD, NECK, EYEBROWS, JAW & WAGGING TONGUE =====================
+        private void UpdateHeadAndExpressions(float dt, bool caught, float horizSpeed)
         {
             if (_parts.HeadPivot == null) return;
 
-            // When crawling on belly, crane head UP (-65 deg) so seal looks forward along the stairs!
-            float baseHeadPitch = Mathf.Lerp(0f, -66f, _crawlBlend);
+            float baseHeadPitch = Mathf.Lerp(0f, -64f, _crawlBlend);
             float targetYaw = 0f;
             float targetPitch = baseHeadPitch;
+            float headBob = IsChasingActive ? Mathf.Sin(Time.time * (168f / 60f) * Mathf.PI * 2f) * 7f : 0f;
 
-            // Stare intensely at the player while chasing!!
             if ((IsChasingActive || caught) && _ai != null && _ai.PlayerHead != null)
             {
                 Vector3 toPlayer = _ai.PlayerHead.position - _parts.HeadPivot.position;
-                Vector3 localDir = _parts.TorsoTransform.InverseTransformDirection(toPlayer.normalized);
-                targetYaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -45f, 45f);
+                Vector3 localDir = _parts.UpperBodyPivot.InverseTransformDirection(toPlayer.normalized);
+                targetYaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -48f, 48f);
                 float lookPitch = -Mathf.Asin(Mathf.Clamp(localDir.y, -0.7f, 0.7f)) * Mathf.Rad2Deg;
-                targetPitch = Mathf.Clamp(baseHeadPitch + lookPitch * 0.55f, -75f, 25f);
+                targetPitch = Mathf.Clamp(baseHeadPitch + lookPitch * 0.55f + headBob, -75f, 28f);
             }
             else
             {
-                // Cute curious looking around while patrolling!
-                targetYaw = Mathf.Sin(Time.time * 1.1f) * 14f;
-                targetPitch = baseHeadPitch + Mathf.Sin(Time.time * 2.1f) * 5f;
+                targetYaw = Mathf.Sin(Time.time * 1.15f) * 16f + Mathf.Sin(Time.time * 0.43f) * 8f;
+                targetPitch = baseHeadPitch + Mathf.Sin(Time.time * 2.0f) * 5.5f;
+            }
+
+            if (_parts.NeckPivot != null)
+            {
+                float neckRoll = IsChasingActive ? Mathf.Sin(Time.time * (168f / 60f) * Mathf.PI) * 9f : _currentHeadTiltDeg;
+                _parts.NeckPivot.localRotation = Quaternion.Slerp(_parts.NeckPivot.localRotation, Quaternion.Euler(0f, targetYaw * 0.35f, neckRoll), dt * 8f);
             }
 
             _parts.HeadPivot.localRotation = Quaternion.Slerp(
                 _parts.HeadPivot.localRotation,
-                Quaternion.Euler(targetPitch, targetYaw, 0f),
-                dt * 9f
+                Quaternion.Euler(targetPitch, targetYaw * 0.65f, 0f),
+                dt * 10f
             );
 
-            // Angry furrowed eyebrows during chase vs cute relaxed brows during patrol!
+            // Angry furrowed eyebrows during chase vs subtle natural fur tufts nestled inside skull when calm!
             bool angry = IsChasingActive || caught;
-            float browAngle = angry ? 28f : -4f;
-            float browY = angry ? 0.210f : 0.232f;
+            float browAngle = angry ? 32f : (_headTiltTimer > 0f ? -10f : -5f);
+            float browY = angry ? 0.198f : (_headTiltTimer > 0f ? 0.214f : 0.208f);
+            Vector3 browScale = angry ? new Vector3(1.25f, 1.30f, 1.15f) : Vector3.one;
             if (_parts.BrowLeft != null && _parts.BrowRight != null)
             {
                 _parts.BrowLeft.localRotation = Quaternion.Slerp(_parts.BrowLeft.localRotation, Quaternion.Euler(0f, 0f, -browAngle), dt * 10f);
                 _parts.BrowRight.localRotation = Quaternion.Slerp(_parts.BrowRight.localRotation, Quaternion.Euler(0f, 0f, browAngle), dt * 10f);
-                _parts.BrowLeft.localPosition = Vector3.Lerp(_parts.BrowLeft.localPosition, new Vector3(-0.115f, angry ? 0.220f : 0.242f, 0.242f), dt * 10f);
-                _parts.BrowRight.localPosition = Vector3.Lerp(_parts.BrowRight.localPosition, new Vector3(0.115f, angry ? 0.220f : 0.242f, 0.242f), dt * 10f);
+                _parts.BrowLeft.localPosition = Vector3.Lerp(_parts.BrowLeft.localPosition, new Vector3(-0.106f, browY, 0.234f), dt * 10f);
+                _parts.BrowRight.localPosition = Vector3.Lerp(_parts.BrowRight.localPosition, new Vector3(0.106f, browY, 0.234f), dt * 10f);
+                _parts.BrowLeft.localScale = Vector3.Lerp(_parts.BrowLeft.localScale, browScale, dt * 10f);
+                _parts.BrowRight.localScale = Vector3.Lerp(_parts.BrowRight.localScale, browScale, dt * 10f);
             }
 
-            // Jaw opens when barking or catching player!
+            // Closed peaceful mouth when calm; playful open mouth + wagging pink tongue during chase, barking & belly-slaps!
+            bool stickOut = IsChasingActive || caught || _barkMouthTimer > 0f || _bellySlapTimer > 0f;
             if (_parts.JawPivot != null)
             {
                 float jawOpen = 0f;
-                if (caught) jawOpen = 28f + Mathf.Sin(Time.time * 22f) * 14f;
+                if (caught) jawOpen = 30f + Mathf.Sin(Time.time * 22f) * 14f;
                 else if (_barkMouthTimer > 0f) jawOpen = 32f * Mathf.Abs(Mathf.Sin(_barkMouthTimer * 18f));
-                else if (IsChasingActive) jawOpen = 10f + Mathf.Sin(Time.time * 8f) * 5f;
+                else if (IsChasingActive) jawOpen = 18f + Mathf.Sin(Time.time * 12f) * 6f;
+                else if (_bellySlapTimer > 0f) jawOpen = 16f;
                 _parts.JawPivot.localRotation = Quaternion.Slerp(_parts.JawPivot.localRotation, Quaternion.Euler(jawOpen, 0f, 0f), dt * 18f);
+            }
+            if (_parts.TonguePivot != null)
+            {
+                Vector3 targetScale = stickOut ? Vector3.one : new Vector3(0.01f, 0.01f, 0.01f);
+                float targetZ = stickOut ? 0.118f : 0.058f;
+                float wagYaw = stickOut ? Mathf.Sin(Time.time * 18f) * 20f : 0f;
+                float wagPitch = stickOut ? (14f + Mathf.Sin(Time.time * 14f) * 10f) : 0f;
+                _parts.TonguePivot.localScale = Vector3.Lerp(_parts.TonguePivot.localScale, targetScale, dt * 18f);
+                _parts.TonguePivot.localPosition = Vector3.Lerp(_parts.TonguePivot.localPosition, new Vector3(0f, -0.008f, targetZ), dt * 14f);
+                _parts.TonguePivot.localRotation = Quaternion.Slerp(_parts.TonguePivot.localRotation, Quaternion.Euler(wagPitch, wagYaw, 0f), dt * 16f);
             }
         }
 
