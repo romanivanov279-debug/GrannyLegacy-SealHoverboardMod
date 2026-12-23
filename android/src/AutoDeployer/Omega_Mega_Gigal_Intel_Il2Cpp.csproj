@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Omega_Mega_Gigal_Intel_Il2Cpp</AssemblyName>
+    <RootNamespace>GrannyLegacySealMod.AutoDeployer</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <LemonRoot Condition="'$(LemonRoot)' == ''">..\..\tools\melon_data_ext</LemonRoot>
+    <DotNetDir>$(LemonRoot)\dotnet\shared\Microsoft.NETCore.App\8.0.6</DotNetDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(DotNetDir)\System.Private.CoreLib.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Runtime.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.IO.FileSystem.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Runtime.Extensions.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\netstandard.dll" Private="false" />
+    <Reference Include="$(LemonRoot)\MelonLoader\net8\MelonLoader.dll" Private="false" />
+  </ItemGroup>
+</Project>

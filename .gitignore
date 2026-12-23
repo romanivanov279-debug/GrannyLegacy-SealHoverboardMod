@@ -5,3 +5,15 @@ dist/
 *.user
 *.suo
 *.log
+android/orig/
+android/inspect/
+android/interop/
+android/dummydll/
+android/out_apk/
+android/patch_temp/
+android/tools/lemon/
+android/tools/lemon_installer_ext/
+android/tools/melon_data_ext/
+android/tools/unity_2022_3_62/
+android/tools/melon_data_with_seal.zip
+android/tools/*.jar

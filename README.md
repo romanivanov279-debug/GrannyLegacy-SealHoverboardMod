@@ -1,6 +1,6 @@
 # Granny Legacy — Seal Hoverboard Mod 🦭🛴
 
-Жёсткий фанатский мод для **Granny: Legacy (v1.9.2 / Unity 2022.3 IL2CPP)** на базе **BepInEx 6**.
+Жёсткий фанатский мод для **Granny: Legacy (PC v1.9.2 & Android v1.3.3 / Unity 2022.3 IL2CPP)**!
 
 Вместо Гренни за вами по всему дому охотится пухлый пятнистый **тюлень на неоновом гироскутере** — под угарную музыку погони и с эпичным броском гироскутера вперёд перед каждой лестницей!
 
@@ -16,49 +16,44 @@
 - **Очень смешная музыка погони и 3D-звуки**:
   - Когда тюлень вас замечает, он громко лает («АРФ-АРФ!»), оригинальная музыка погони приглушается и врубается весёлая ускоряющаяся цирковая погоня (`chase_music.wav`).
   - Вместо деревянных шагов слышен 3D-звук электромоторчика гироскутера (зависит от скорости), свист броска, грохот приземления, «бип-бип!» при вставании и шлёпанье пузом по ступенькам.
-  - **Свой трек**: положите любой 16-bit PCM WAV-файл с именем `custom_chase.wav` в папку `BepInEx\plugins\GrannyLegacySealMod\Audio\`.
+  - **Свой трек**: положите любой 16-bit PCM WAV-файл с именем `custom_chase.wav` в папку `Audio\` (на PC) или `/Android/data/com.OmegaMegaGigalIntel.GrannyLegacy/files/Mods/custom_chase.wav` (на Android).
 - **Уникальная механика лестниц (вверх и вниз)**:
   - Подъезжая к лестнице, тюлень **слезает с гироскутера** и с замахом **швыряет его по дуге вперёд** прямо на противоположную площадку лестницы.
   - Затем тюлень **плюхается на пузо** и смешно **ползёт по ступенькам вверх или вниз**, загребая ластами.
   - Доползя до конца лестницы, он **запрыгивает обратно на гироскутер** и продолжает погоню.
 
-## 📦 Установка (из раздела Releases)
+## 📱 Установка на Android (готовый APK!)
 
-Перейдите в **[Releases](../../releases/latest)** и скачайте нужный архив:
+Перейдите в **[Releases → v1.1.0-android](../../releases/tag/v1.1.0-android)** и скачайте **`GrannyLegacy_v1.3.3_SealHoverboardMod.apk`** (64-bit `arm64-v8a`):
+
+1. Если у вас уже установлена обычная `Granny: Legacy`, удалите её перед установкой (подписи отличаются).
+2. Установите **`GrannyLegacy_v1.3.3_SealHoverboardMod.apk`** на телефон Android (разрешите установку из неизвестных источников).
+3. При первом запуске выдайте разрешение на доступ к файлам (нужно для LemonLoader).
+   - **Важно:** самый первый запуск займёт ~30–60 секунд, пока встроенный LemonLoader генерирует IL2CPP-библиотеки, и игра может один раз закрыться — просто откройте её повторно, после этого она запускается быстро, а мод уже вшит и включится сам!
+
+*(Также в релизе лежит отдельный **`GrannyLegacySealMod.Android.dll`** со всеми встроенными WAV-звуками — для тех, у кого уже установлен LemonLoader.)*
+
+## 💻 Установка на PC (Windows)
+
+Перейдите в **[Releases → v1.0.0](../../releases/tag/v1.0.0)** и скачайте нужный архив:
 
 1. **`GrannyLegacy_SealHoverboardMod_Full.zip`** *(рекомендуется — всё включено)*:
    - Распакуйте всё содержимое архива прямо в папку с игрой (туда, где лежит `Granny Legacy.exe`).
    - Работает через `winhttp.dll` и **не конфликтует** с `version.dll`.
-   - Запустите `Granny Legacy.exe` (первый запуск займёт ~15–20 секунд для генерации IL2CPP interop).
-2. **`GrannyLegacy_SealHoverboardMod_PluginOnly.zip`** *(если BepInEx 6 IL2CPP уже установлен)*:
-   - Распакуйте папку `BepInEx` в корень игры.
+   - Запустите `Granny Legacy.exe` (первый запуск займёт ~15–20 секунд).
+2. **`GrannyLegacy_SealHoverboardMod_PluginOnly.zip`** *(если BepInEx 6 IL2CPP уже установлен)*.
 
-## 🎮 Горячие клавиши
+### Горячие клавиши (PC)
 
 | Клавиша | Действие |
 | --- | --- |
 | `F8` | Принудительно протестировать бросок гироскутера и ползание |
 | `F9` | Переключить громкость музыки погони (`55%` / `85%` / `115%`) |
 
-## 🛠️ Сборка из исходников
-
-Требуется установленная игра с **BepInEx 6 (Unity.IL2CPP)** (после хотя бы одного запуска для генерации `BepInEx\interop\`) и .NET SDK:
-
-```powershell
-dotnet build src/GrannyLegacySealMod.csproj -c Release -p:GameDir="C:\Path\To\Granny Legacy"
-```
-
-Для перегенерации встроенных WAV-звуков:
-
-```powershell
-dotnet run --project Tools/AudioGen/AudioGen.csproj -- Assets/Audio
-```
-
 ## 📁 Структура проекта
 
-- `src/Plugin.cs` — точка входа BepInEx 6 IL2CPP и Harmony-патчи
-- `src/SealModelBuilder.cs` — процедурный генератор 3D-мешей и текстур тюленя и гироскутера
-- `src/SealHoverboardRig.cs` — езда, балансировка, детектор лестниц, физика броска гироскутера, ползание и музыка погони
-- `src/AudioLoader.cs` — синхронный загрузчик WAV в `UnityEngine.AudioClip`
+- `src/` — PC-версия мода под BepInEx 6 IL2CPP (`Plugin.cs`, `SealModelBuilder.cs`, `SealHoverboardRig.cs`, `AudioLoader.cs`)
+- `android/src/Mod/` — Android-порт под LemonLoader / MelonLoader `.NET 8` со встроенными `<EmbeddedResource>` WAV-звуками
+- `android/src/AutoDeployer/` — модуль автоустановки `Omega_Mega_Gigal_Intel_Il2Cpp.dll` для автономного одиночного APK
 - `Tools/AudioGen/` — генератор смешной музыки погони и 3D звуковых эффектов
-- `Tools/SetCustomMusic.ps1` — скрипт быстрой установки своей WAV-музыки
+- `Tools/SetCustomMusic.ps1` — скрипт быстрой установки своей WAV-музыки на PC

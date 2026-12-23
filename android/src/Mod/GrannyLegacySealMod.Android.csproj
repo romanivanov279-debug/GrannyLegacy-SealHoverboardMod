@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>GrannyLegacySealMod.Android</AssemblyName>
+    <RootNamespace>GrannyLegacySealMod.Android</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AndroidRoot Condition="'$(AndroidRoot)' == ''">..\..</AndroidRoot>
+    <LemonRoot>$(AndroidRoot)\tools\melon_data_ext</LemonRoot>
+    <DotNetDir>$(LemonRoot)\dotnet\shared\Microsoft.NETCore.App\8.0.6</DotNetDir>
+    <InteropDir>$(AndroidRoot)\interop</InteropDir>
+  </PropertyGroup>
+
+  <!-- Embed all 7 WAV audio clips directly inside the DLL so Android needs ZERO external file paths! -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\Assets\Audio\chase_music.wav" LogicalName="Audio.chase_music.wav" />
+    <EmbeddedResource Include="..\..\..\Assets\Audio\hoverboard_hum.wav" LogicalName="Audio.hoverboard_hum.wav" />
+    <EmbeddedResource Include="..\..\..\Assets\Audio\hoverboard_throw.wav" LogicalName="Audio.hoverboard_throw.wav" />
+    <EmbeddedResource Include="..\..\..\Assets\Audio\hoverboard_land.wav" LogicalName="Audio.hoverboard_land.wav" />
+    <EmbeddedResource Include="..\..\..\Assets\Audio\hoverboard_mount.wav" LogicalName="Audio.hoverboard_mount.wav" />
+    <EmbeddedResource Include="..\..\..\Assets\Audio\seal_crawl_slap.wav" LogicalName="Audio.seal_crawl_slap.wav" />
+    <EmbeddedResource Include="..\..\..\Assets\Audio\seal_bark.wav" LogicalName="Audio.seal_bark.wav" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- .NET 8 Android runtime assemblies from LemonLoader melon_data -->
+    <Reference Include="$(DotNetDir)\System.Private.CoreLib.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Runtime.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Collections.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Linq.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.IO.FileSystem.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Runtime.Extensions.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Console.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Text.Encoding.Extensions.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\System.Threading.dll" Private="false" />
+    <Reference Include="$(DotNetDir)\netstandard.dll" Private="false" />
+
+    <!-- LemonLoader / MelonLoader net8 core -->
+    <Reference Include="$(LemonRoot)\MelonLoader\net8\MelonLoader.dll" Private="false" />
+    <Reference Include="$(LemonRoot)\MelonLoader\net8\0Harmony.dll" Private="false" />
+    <Reference Include="$(LemonRoot)\MelonLoader\net8\Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(LemonRoot)\MelonLoader\net8\Il2CppInterop.Common.dll" Private="false" />
+
+    <!-- Android Granny Legacy v1.3.3 Il2CppAssemblies -->
+    <Reference Include="$(InteropDir)\Il2Cppmscorlib.dll" Private="false" />
+    <Reference Include="$(InteropDir)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(InteropDir)\UnityEngine.dll" Private="false" />
+    <Reference Include="$(InteropDir)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(InteropDir)\UnityEngine.PhysicsModule.dll" Private="false" />
+    <Reference Include="$(InteropDir)\UnityEngine.AudioModule.dll" Private="false" />
+    <Reference Include="$(InteropDir)\UnityEngine.AIModule.dll" Private="false" />
+    <Reference Include="$(InteropDir)\UnityEngine.AnimationModule.dll" Private="false" />
+  </ItemGroup>
+</Project>
